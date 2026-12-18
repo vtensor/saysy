@@ -20,13 +20,13 @@ Saysy runs on subscriptions you already have: your Claude Code login or your Cod
 macOS and Linux:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/vtensor/saysy/main/install.sh | bash
+curl -fsSL https://vtensor.github.io/saysy/install | bash
 ```
 
 Windows (PowerShell):
 
 ```powershell
-irm https://raw.githubusercontent.com/vtensor/saysy/main/install.ps1 | iex
+irm https://vtensor.github.io/saysy/install.ps1 | iex
 ```
 
 | Platform | What the installer does |

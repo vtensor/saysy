@@ -1,6 +1,6 @@
 #!/bin/bash
 # Saysy installer for macOS and Linux.
-#   curl -fsSL https://raw.githubusercontent.com/vtensor/saysy/main/install.sh | bash
+#   curl -fsSL https://vtensor.github.io/saysy/install | bash
 set -euo pipefail
 REPO="${SAYSY_REPO:-vtensor/saysy}"
 RAW="https://raw.githubusercontent.com/$REPO/main"

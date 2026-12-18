@@ -1,5 +1,5 @@
 # Saysy installer for Windows.
-#   irm https://raw.githubusercontent.com/vtensor/saysy/main/install.ps1 | iex
+#   irm https://vtensor.github.io/saysy/install.ps1 | iex
 $ErrorActionPreference = 'Stop'
 $repo = if ($env:SAYSY_REPO) { $env:SAYSY_REPO } else { 'vtensor/saysy' }
 $url = "https://github.com/$repo/releases/latest/download/Saysy-windows-x64-setup.exe"
