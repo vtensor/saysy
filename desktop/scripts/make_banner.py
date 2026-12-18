@@ -19,9 +19,9 @@ out=[f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox=
 '<linearGradient id="rim" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="0.14"/><stop offset="1" stop-color="#fff" stop-opacity="0.03"/></linearGradient>',
 '<linearGradient id="w2" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#8fa89a"/><stop offset="1" stop-color="#b8a98a"/></linearGradient>',
 '</defs>',
-f'<rect width="{W}" height="{H}" rx="28" fill="url(#g)"/>',
+f'<rect width="{W}" height="{H}" rx="0" fill="url(#g)"/>',
 f'<ellipse cx="{W/2}" cy="{H/2}" rx="{W*0.42}" ry="{H*0.55}" fill="url(#glow)"/>',
-f'<rect x="0.75" y="0.75" width="{W-1.5}" height="{H-1.5}" rx="27.25" fill="none" stroke="url(#rim)" stroke-width="1.5"/>',
+f'<rect x="0.75" y="0.75" width="{W-1.5}" height="{H-1.5}" rx="0" fill="none" stroke="url(#rim)" stroke-width="1.5"/>',
 f'<path d="{wave(x0,x1,H/2,H*0.2,2.2,1.3,H*0.04)}" fill="url(#w2)" fill-opacity="0.85"/>',
 f'<path d="{wave(x0,x1,H/2,H*0.23,1.5,0.0,H*0.06)}" fill="#f5f5f7"/>',
 '</svg>']
