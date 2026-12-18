@@ -1,0 +1,4 @@
+# Build the speech engine for a portable CPU floor (x86-64-v3: AVX2, FMA, F16C), never for the
+# build machine. A native build can crash with "illegal instruction" on other computers.
+[env]
+TRANSCRIBE_CMAKE_ARGS = "-DGGML_NATIVE=OFF -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_BMI2=ON -DGGML_AVX512=OFF -DGGML_AMX_TILE=OFF -DGGML_AMX_INT8=OFF"

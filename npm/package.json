@@ -1,6 +1,6 @@
 {
   "name": "saysy",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Voice dictation that types into any app, using your Claude Code or Codex login.",
   "bin": { "saysy": "bin/saysy.js" },
   "files": ["bin"],

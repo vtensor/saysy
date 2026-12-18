@@ -1,14 +1,13 @@
 #!/usr/bin/env node
 // Saysy launcher. `saysy` opens the app and installs it first if needed.
-// `saysy install` installs or updates it.
+// `saysy install` installs or updates it. `saysy uninstall` removes the app.
 "use strict";
 const { spawn, spawnSync } = require("child_process");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
 
-const SH = "https://vtensor.github.io/saysy/install";
-const PS = "https://vtensor.github.io/saysy/install.ps1";
+const BASE = "https://vtensor.github.io/saysy";
 const home = os.homedir();
 
 function installed() {
@@ -26,12 +25,13 @@ function run(cmd, args) {
   return r.status || 0;
 }
 
-function install() {
+function script(name) {
   if (process.platform === "win32") {
-    return run("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", `irm ${PS} | iex`]);
+    return run("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", `irm ${BASE}/${name}.ps1 | iex`]);
   }
-  return run("bash", ["-c", `curl -fsSL ${SH} | bash`]);
+  return run("bash", ["-c", `curl -fsSL ${BASE}/${name} | bash`]);
 }
+const install = () => script("install");
 
 function open() {
   if (process.platform === "darwin") return run("open", [path.join(home, "Applications", "Saysy.app")]);
@@ -46,8 +46,13 @@ function open() {
 
 const cmd = process.argv[2];
 if (cmd === "install" || cmd === "update") process.exit(install());
+if (cmd === "uninstall") {
+  const code = script("uninstall");
+  if (!code) console.log("To remove this command too: npm uninstall -g saysy");
+  process.exit(code);
+}
 if (cmd === "-h" || cmd === "--help" || cmd === "help") {
-  console.log("saysy           open Saysy (installs it first if needed)\nsaysy install   install or update Saysy");
+  console.log("saysy             open Saysy (installs it first if needed)\nsaysy install     install or update Saysy\nsaysy uninstall   remove Saysy");
   process.exit(0);
 }
 // The installers open Saysy when they finish.
