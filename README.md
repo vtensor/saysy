@@ -106,7 +106,7 @@ Saysy types straight into the app you are using and never touches your clipboard
 | :- | :- | :- | :- |
 | **Claude Code** (default) | macOS, Windows, Linux | Claude Code login | Word by word while you speak |
 | **Codex** | macOS, Windows, Linux | Codex (ChatGPT) login | Phrase by phrase, about a second after each phrase |
-| **Apple** | macOS | Nothing, built in | Phrase by phrase, offline |
+| **Apple** | macOS | Nothing, built in | Word by word while you speak, offline |
 | **Local Whisper Large v3 Turbo** | macOS, Windows, Linux | One-time download | Phrase by phrase, offline, many languages |
 | **Local Parakeet TDT 0.6B** | macOS, Windows, Linux | One-time download | Phrase by phrase, offline, English |
 

@@ -138,7 +138,7 @@ cat <<MSG
 
   1. Allow the microphone, then Accessibility, when asked. Settings opens on first launch.
   2. Click into any text field and talk. Saysy types what you say.
-     Without Accessibility, each sentence is copied instead, so press ⌘V.
+     Prefer to paste yourself? Turn on Copy to clipboard in Settings.
   3. Say "screenshot" or "screen record" on its own to capture the screen.
 
   A small wave at the bottom of the screen shows when Saysy is listening.

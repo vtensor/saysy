@@ -253,6 +253,52 @@ final class AudioCapture {
 typealias TextHandler = (_ text: String, _ final: Bool) -> Void
 typealias ErrorHandler = (_ message: String) -> Void
 
+/// Live typing for engines that resend the whole phrase so far (Claude's stream, Apple's partial results).
+/// Every word but the last is settled (the last may still grow, or get its comma), so those go out right away.
+/// Nothing goes out before 5 words, so a short voice command ("screenshot") is never typed as text.
+final class StablePrefix {
+    private(set) var sent = ""
+    private var lastLive = Date.distantPast
+
+    /// The new settled words in `t`, or nil if there are none yet.
+    func partial(_ t: String, engine: String) -> String? {
+        guard Date().timeIntervalSince(lastLive) > 0.45 else { return nil }
+        let words = t.split(whereSeparator: { $0.isWhitespace })
+        guard words.count >= 5, let cut = t.lastIndex(where: { $0.isWhitespace }) else { return nil }
+        let stable = String(t[..<cut])
+        guard stable.count > sent.count else { return nil }
+        guard stable.hasPrefix(sent) else { log("\(engine): earlier words changed, keeping what was typed"); return nil }
+        let delta = String(stable.dropFirst(sent.count))
+        sent = stable
+        lastLive = Date()
+        return sent.count == delta.count ? delta.trimmingCharacters(in: .whitespaces) : delta
+    }
+
+    /// What is left of the finished phrase `t` plus a space, or nil if nothing was typed live.
+    func final(_ t: String) -> String? {
+        defer { sent = ""; lastLive = .distantPast }
+        guard !sent.isEmpty else { return nil }
+        var rest = t.hasPrefix(sent) ? String(t.dropFirst(sent.count)) : String(t.dropFirst(min(sent.count, t.count)))
+        while rest.last?.isWhitespace == true { rest.removeLast() }
+        return rest + " "
+    }
+}
+
+/// Batch engines (Codex, local models) upload each phrase at once, so answers can come back out of order.
+/// Each phrase takes a ticket when it ends and its result is handed on only after the ones before it.
+enum InOrder {
+    private static let q = DispatchQueue(label: "saysy.inorder")
+    private static var next = 0, due = 0
+    private static var waiting: [Int: () -> Void] = [:]
+    static func ticket() -> Int { q.sync { defer { next += 1 }; return next } }
+    static func done(_ t: Int, _ work: @escaping () -> Void = {}) {
+        q.async {
+            waiting[t] = work
+            while let w = waiting.removeValue(forKey: due) { due += 1; w() }
+        }
+    }
+}
+
 protocol SpeechSession: AnyObject {
     func feed(_ pcm: Data, _ buf: AVAudioPCMBuffer)
     func finish()
@@ -275,8 +321,7 @@ final class ClaudeSession: NSObject, SpeechSession, URLSessionWebSocketDelegate 
     private let onError: ErrorHandler
     /// Called with words that are settled while you are still talking. The final call carries the rest plus a space.
     var onLive: ((_ text: String, _ final: Bool) -> Void)?
-    private var sent = ""            // what onLive already handed out in this stream
-    private var lastLive = Date.distantPast
+    private let typer = StablePrefix()
 
     init(token: String, lang: Lang, onText: @escaping TextHandler, onError: @escaping ErrorHandler) {
         self.onText = onText
@@ -375,33 +420,19 @@ final class ClaudeSession: NSObject, SpeechSession, URLSessionWebSocketDelegate 
         }
     }
 
-    /// The stream resends the whole utterance so far. Every word but the last one is settled
-    /// (the last may still grow, or get its comma), so hand those out right away.
+    /// The stream resends the whole utterance so far: type its settled words right away.
     private func live(_ t: String) {
-        guard let onLive, Date().timeIntervalSince(lastLive) > 0.45 else { return }
-        // Wait for a few words, so a short voice command ("screenshot") is never typed as text.
-        let words = t.split(whereSeparator: { $0.isWhitespace })
-        guard words.count >= 5, let cut = t.lastIndex(where: { $0.isWhitespace }) else { return }
-        let stable = String(t[..<cut])
-        guard stable.count > sent.count else { return }
-        guard stable.hasPrefix(sent) else { log("claude: earlier words changed, keeping what was typed"); return }
-        let delta = String(stable.dropFirst(sent.count))
-        sent = stable
-        lastLive = Date()
-        onLive(sent.count == delta.count ? delta.trimmingCharacters(in: .whitespaces) : delta, false)
+        guard let onLive, let piece = typer.partial(t, engine: "claude") else { return }
+        onLive(piece, false)
     }
 
     private func commit() {
-        if !sent.isEmpty, let onLive {
-            var rest = current.hasPrefix(sent) ? String(current.dropFirst(sent.count))
-                                               : String(current.dropFirst(min(sent.count, current.count)))
-            while rest.last?.isWhitespace == true { rest.removeLast() }
-            onLive(rest + " ", true)
+        if let onLive, let rest = typer.final(current) {
+            onLive(rest, true)
         } else {
             let t = current.trimmingCharacters(in: .whitespacesAndNewlines)
             if !t.isEmpty { onText(t, true) }
         }
-        sent = ""
         committed += current
         current = ""
     }
@@ -464,8 +495,9 @@ final class CodexSession: SpeechSession {
     func cancel() { q.async { self.audio = Data() } }
 
     func finish() {
+        let ticket = InOrder.ticket()
         q.async { [self] in
-            guard audio.count > 16000 * 2 / 3 else { return } // < ~0.33 s: ignore
+            guard audio.count > 16000 * 2 / 3 else { InOrder.done(ticket); return } // < ~0.33 s: ignore
             onText("…", false)
             let wav = Self.wav(audio)
             let boundary = "saysy-\(UUID().uuidString)"
@@ -476,6 +508,7 @@ final class CodexSession: SpeechSession {
             add("\r\n--\(boundary)\r\nContent-Disposition: form-data; name=\"language\"\r\n\r\n\(lang.rawValue)\r\n--\(boundary)--\r\n")
             var req = URLRequest(url: URL(string: "https://chatgpt.com/backend-api/transcribe")!)
             req.httpMethod = "POST"
+            req.timeoutInterval = 30
             req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
             req.setValue("Bearer \(auth.token)", forHTTPHeaderField: "Authorization")
             req.setValue("Codex Desktop", forHTTPHeaderField: "originator")
@@ -486,9 +519,11 @@ final class CodexSession: SpeechSession {
                 let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
                 let text = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["text"] as? String
                 log("codex: status=\(status) err=\(err?.localizedDescription ?? "-") text=\(text?.count ?? -1) chars")
-                if let text { self.onText(text.trimmingCharacters(in: .whitespacesAndNewlines), true) }
-                else if status == 401 || status == 403 { self.onError("Codex login rejected (\(status)). Open Codex once to refresh your login.") }
-                else { self.onError("Codex transcription failed (\(status == 0 ? (err?.localizedDescription ?? "network") : String(status)))") }
+                InOrder.done(ticket) {
+                    if let text { self.onText(text.trimmingCharacters(in: .whitespacesAndNewlines), true) }
+                    else if status == 401 || status == 403 { self.onError("Codex login rejected (\(status)). Open Codex once to refresh your login.") }
+                    else { self.onError("Codex transcription failed (\(status == 0 ? (err?.localizedDescription ?? "network") : String(status)))") }
+                }
             }.resume()
         }
     }
@@ -510,6 +545,9 @@ final class AppleSession: SpeechSession {
     private var task: SFSpeechRecognitionTask?
     private var done = false
     private var last = ""
+    /// Like Claude: settled words are typed while you talk. Set before any audio arrives.
+    var onLive: ((_ text: String, _ final: Bool) -> Void)?
+    private let typer = StablePrefix()
 
     init?(lang: Lang, onText: @escaping TextHandler, onError: @escaping ErrorHandler) {
         guard let rec = SFSpeechRecognizer(locale: Locale(identifier: lang.appleLocale)), rec.isAvailable else {
@@ -522,15 +560,19 @@ final class AppleSession: SpeechSession {
         task = rec.recognitionTask(with: req) { [self] res, err in
             if let res {
                 last = res.bestTranscription.formattedString
-                if res.isFinal { if !done { done = true; onText(last, true) } }
-                else { onText(last, false) }
+                if res.isFinal { if !done { done = true; commit(onText) } }
+                else if let onLive, let piece = typer.partial(last, engine: "apple") { onLive(piece, false) }
             }
             if let err, !done {
                 done = true
                 log("apple: \(err.localizedDescription)")
-                if !last.isEmpty { onText(last, true) }
+                if !last.isEmpty { commit(onText) }
             }
         }
+    }
+
+    private func commit(_ onText: TextHandler) {
+        if let onLive, let rest = typer.final(last) { onLive(rest, true) } else { onText(last, true) }
     }
 
     func feed(_ pcm: Data, _ buf: AVAudioPCMBuffer) { req.append(buf) }
@@ -856,11 +898,12 @@ final class MLXSession: SpeechSession {
     func cancel() { q.async { self.audio = Data() } }
 
     func finish() {
+        let ticket = InOrder.ticket()
         q.async { [self] in
-            guard audio.count > 16000 * 2 / 3 else { return }
+            guard audio.count > 16000 * 2 / 3 else { InOrder.done(ticket); return }
             onText("…", false)
             guard let (port, token) = Local.backend?.endpoint(wait: 30) else {
-                onError("The local model isn't ready. Check Settings."); return
+                InOrder.done(ticket) { self.onError("The local model isn't ready. Check Settings.") }; return
             }
             var req = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/transcribe")!)
             req.httpMethod = "POST"
@@ -874,8 +917,10 @@ final class MLXSession: SpeechSession {
                 let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
                 let text = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["text"] as? String
                 log(String(format: "mlx: status=%d %.2f s text=%d chars", status, Date().timeIntervalSince(sent), text?.count ?? -1))
-                if let text { self.onText(text, true) }
-                else { self.onError("Local transcription failed (\(status == 0 ? (err?.localizedDescription ?? "no answer") : String(status)))") }
+                InOrder.done(ticket) {
+                    if let text { self.onText(text, true) }
+                    else { self.onError("Local transcription failed (\(status == 0 ? (err?.localizedDescription ?? "no answer") : String(status)))") }
+                }
             }.resume()
         }
     }
@@ -2563,6 +2608,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var lastVoice = Date.distantPast
     private var sessionStart = Date.distantPast
     private var sessionEngine: Engine = .claude
+    private var sessionLive = false   // text is typed while you talk (Claude, Apple)
 
     private let clip = Clip()
     private let recorder = ScreenRecorder()
@@ -2884,7 +2930,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             enabled = true
             pill.show()
-            hud.show(axOK ? "Listening. Click a field and talk." : "Listening. Talk, then press ⌘V to paste.", for: 3)
+            hud.show(Settings.copyMode ? "Listening. Talk, then press ⌘V to paste." : (axOK ? "Listening. Click a field and talk." : "Listening. Allow Saysy to type, then click a field and talk."), for: 3)
         } else {
             if !testCapture { capture.stop() }
             audioQ.async { self.endSession(cancel: false) }
@@ -2913,13 +2959,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let s = session {
             s.feed(pcm, buf)
             if voiced { lastVoice = now; voicedChunks += 1 }
-            // Claude and Codex only transcribe once the stream is closed, so local silence ends the utterance.
-            let silenceLimit: Double = sessionEngine == .apple ? 1.3 : 0.9
-            // Claude types live, so it can run long. Others only answer at the end: cut at a quiet moment after 8 s.
             let age = now.timeIntervalSince(sessionStart)
-            let batchCut = sessionEngine != .claude && ((age > 8 && !voiced) || age > 12)
-            if now.timeIntervalSince(lastVoice) > silenceLimit || age > 110 || batchCut {
-                endSession(cancel: voicedChunks < 4)
+            let quiet = now.timeIntervalSince(lastVoice)
+            if sessionLive || sessionEngine == .claude {
+                // Text is typed while you talk, so a phrase can run long and only a pause ends it.
+                // Apple's recognizer stops after about a minute, so its phrases are cut before that.
+                if quiet > 0.9 || age > (sessionEngine == .apple ? 50 : 110) { endSession(cancel: voicedChunks < 4) }
+            } else {
+                // Codex, local models and Apple in Copy mode answer only when a phrase ends, so phrases are
+                // kept short: a 0.7 s pause ends one, or a 0.3 s breath once it is 2.5 s long. At 8 s it is
+                // cut, and if you are still talking the next phrase starts at once.
+                let hardCut = age > 8
+                if quiet > 0.7 || (age > 2.5 && quiet > 0.3) || hardCut {
+                    endSession(cancel: voicedChunks < 4)
+                    if hardCut && quiet < 0.3 { startSession() }
+                }
             }
         } else {
             if !voiced {
@@ -2983,8 +3037,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let onError: ErrorHandler = { [weak self] m in DispatchQueue.main.async { self?.hud.show(m, for: 5) }; log("error: \(m)") }
         let (made, engine) = makeSession(onText: onText, onError: onError)
         guard let s = made else { preroll.removeAll(); return }
-        if let c = s as? ClaudeSession, !Settings.copyMode {
-            c.onLive = { [weak self] t, final in DispatchQueue.main.async { self?.deliver(t, final: final) } }
+        let onLive: (String, Bool) -> Void = { [weak self] t, final in DispatchQueue.main.async { self?.deliver(t, final: final) } }
+        sessionLive = false
+        if !Settings.copyMode {
+            if let c = s as? ClaudeSession { c.onLive = onLive; sessionLive = true }
+            if let a = s as? AppleSession { a.onLive = onLive; sessionLive = true }
         }
         session = s
         sessionEngine = engine
@@ -3633,6 +3690,33 @@ if CommandLine.arguments.contains("--test-typing") {
     print("\(clipOK ? "PASS" : "FAIL")  clipboard untouched (changeCount \(before) -> \(NSPasteboard.general.changeCount))")
     print(ok && clipOK ? "ALL PASS" : "SOME FAILED")
     exit(ok && clipOK ? 0 : 1)
+}
+/// `--selftest-live`: live typing of settled words and in-order delivery of phrases. No window, no network.
+if CommandLine.arguments.contains("--selftest-live") {
+    setvbuf(stdout, nil, _IOLBF, 0)
+    var ok = true
+    func step(_ name: String, _ pass: Bool, _ got: String = "") { ok = ok && pass; print((pass ? "PASS " : "FAIL ") + name + (got.isEmpty ? "" : ": " + got)) }
+    let p = StablePrefix()
+    step("short command is held back", p.partial("Screenshot", engine: "test") == nil)
+    let a = p.partial("this is a live typing test", engine: "test") ?? "nil"
+    step("settled words go out, last word held", a == "this is a live typing", a)
+    step("nothing new within 0.45 s", p.partial("this is a live typing test of", engine: "test") == nil)
+    Thread.sleep(forTimeInterval: 0.5)
+    let b = p.partial("this is a live typing test of Apple", engine: "test") ?? "nil"
+    step("next words follow with a space", b == " test of", b)
+    let f = p.final("this is a live typing test of Apple speech.") ?? "nil"
+    step("the rest comes at the end", f == " Apple speech. ", f)
+    step("next phrase starts fresh", p.final("hello") == nil)
+    var order: [Int] = []
+    let done = DispatchSemaphore(value: 0)
+    let t0 = InOrder.ticket(), t1 = InOrder.ticket(), t2 = InOrder.ticket()
+    InOrder.done(t2) { order.append(2); done.signal() }
+    InOrder.done(t0) { order.append(0) }
+    InOrder.done(t1) { order.append(1) }
+    _ = done.wait(timeout: .now() + 2)
+    step("phrases are typed in order", order == [0, 1, 2], "\(order)")
+    print(ok ? "ALL PASS" : "SOME FAILED")
+    exit(ok ? 0 : 1)
 }
 if CommandLine.arguments.contains("--selftest-commands") {
     // (utterance, recording?) -> expected action
