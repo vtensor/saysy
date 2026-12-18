@@ -29,6 +29,13 @@ Windows (PowerShell):
 irm https://vtensor.github.io/saysy/install.ps1 | iex
 ```
 
+Or with a package manager:
+
+```bash
+brew install vtensor/saysy/saysy   # macOS, Homebrew
+npm install -g saysy && saysy      # macOS, Linux and Windows, Node 18 or later
+```
+
 | Platform | What the installer does |
 | :- | :- |
 | macOS 13 or later | Builds Saysy from source with Apple's Command Line Tools, signs it locally and installs it to `~/Applications` |

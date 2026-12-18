@@ -1,0 +1,14 @@
+{
+  "name": "saysy",
+  "version": "0.1.0",
+  "description": "Voice dictation that types into any app, using your Claude Code or Codex login.",
+  "bin": { "saysy": "bin/saysy.js" },
+  "files": ["bin"],
+  "os": ["darwin", "linux", "win32"],
+  "engines": { "node": ">=18" },
+  "keywords": ["dictation", "voice", "speech-to-text", "claude", "codex", "whisper"],
+  "homepage": "https://github.com/vtensor/saysy",
+  "repository": { "type": "git", "url": "git+https://github.com/vtensor/saysy.git" },
+  "bugs": "https://github.com/vtensor/saysy/issues",
+  "license": "MIT"
+}
