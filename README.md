@@ -32,7 +32,7 @@ irm https://vtensor.github.io/saysy/install.ps1 | iex
 Or with a package manager:
 
 ```bash
-brew tap vtensor/saysy && brew trust vtensor/saysy && brew install --cask saysy   # macOS, Homebrew 6
+brew tap vtensor/saysy && brew trust vtensor/saysy && brew install --cask saysy   # macOS, Homebrew
 npm install -g saysy && saysy      # macOS, Linux and Windows, Node 18 or later
 ```
 
