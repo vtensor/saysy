@@ -1068,48 +1068,7 @@ final class HUD {
 
 // MARK: - Paste helpers
 
-enum PasteItem { case text(String), image(Data) }
-
 enum Paster {
-    static func snapshot() -> [[NSPasteboard.PasteboardType: Data]] {
-        (NSPasteboard.general.pasteboardItems ?? []).map { item in
-            var m: [NSPasteboard.PasteboardType: Data] = [:]
-            for t in item.types { if let d = item.data(forType: t) { m[t] = d } }
-            return m
-        }
-    }
-
-    static func restore(_ snap: [[NSPasteboard.PasteboardType: Data]]) {
-        let pb = NSPasteboard.general
-        pb.clearContents()
-        let items: [NSPasteboardItem] = snap.map { m in
-            let it = NSPasteboardItem()
-            for (t, d) in m { it.setData(d, forType: t) }
-            return it
-        }
-        if !items.isEmpty { pb.writeObjects(items) }
-    }
-
-    static func paste(_ item: PasteItem) {
-        let pb = NSPasteboard.general
-        let saved: [[NSPasteboard.PasteboardType: Data]]?
-        switch item {
-        case .text(let s):
-            saved = snapshot()
-            pb.clearContents()
-            pb.setString(s, forType: .string)
-        case .image(let png):
-            saved = nil // keep the screenshot on the clipboard
-            pb.clearContents()
-            if let img = NSImage(data: png) { pb.writeObjects([img]) }
-            pb.setData(png, forType: .png)
-        }
-        cmd(9) // ⌘V
-        if let saved {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { restore(saved) }
-        }
-    }
-
     /// Types text as keystrokes, so the clipboard is never touched. Unicode strings are sent in chunks
     /// of whole characters (at most 20 UTF-16 units each, so Devanagari clusters and emoji stay intact).
     /// Runs on its own queue, in order, so long text never blocks the app.
@@ -1179,6 +1138,7 @@ enum Paster {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.5)
         lastNoTextBox = false
+        lastKeysDropped = false
         let (found, e1) = focusedElement(app, pid: pid)
         lastRefused = (e1 == .apiDisabled)
         guard let el = found else {
@@ -1247,8 +1207,8 @@ enum Paster {
                 log("insert: focus is on a \(r) in a web page, not a text box")
                 return false
             }
-            log("insert: \(r) in a web page, app's Paste")
-            return menuPaste(text, app: app)
+            log("insert: \(r) in a web page, keystrokes to the app")
+            return keystrokes(text, pid: pid, el: el)
         }
 
         // 1. Put the text at the cursor directly, then make sure the cursor sits after it.
@@ -1292,18 +1252,64 @@ enum Paster {
             }
         }
 
-        // 3. Web-based apps (Chrome, Slack, Claude, Discord): press the app's own Paste through Accessibility,
-        //    with the clipboard borrowed for a moment and put back.
-        log("insert: \(r), app's Paste")
-        return menuPaste(text, app: app)
+        // 3. Anything else that takes text: keystrokes sent straight to that app. Never the clipboard.
+        log("insert: \(r), keystrokes to the app")
+        return keystrokes(text, pid: pid, el: el)
     }
 
-    /// Presses the app's own Paste menu item (the one with ⌘V) through Accessibility. The text is on the
-    /// clipboard only for that moment, marked so clipboard managers skip it, and the old contents come back.
-    static func menuPaste(_ text: String, app: AXUIElement) -> Bool {
-        guard let (item, enabled) = findPaste(app) else { log("paste: no Paste menu item"); return false }
-        if !enabled { log("paste: Paste is greyed out here") ; return false }
-        return pressPaste(text, item: item)
+    /// Types into app `pid` with keystrokes posted to that app alone. The clipboard is never used.
+    /// Where the text box reports its length, Saysy checks the text arrived; if it did not, it returns
+    /// false so the caller can try another way or ask for access.
+    static func keystrokes(_ text: String, pid: pid_t, el: AXUIElement) -> Bool {
+        func size() -> Int? {
+            var v: CFTypeRef?
+            if AXUIElementCopyAttributeValue(el, kAXNumberOfCharactersAttribute as CFString, &v) == .success, let n = v as? Int { return n }
+            if AXUIElementCopyAttributeValue(el, kAXValueAttribute as CFString, &v) == .success, let t = v as? String { return (t as NSString).length }
+            return nil
+        }
+        let before = size()
+        typeQ.sync { postText(text, pid: pid) }
+        guard let b = before else { return true }   // this box doesn't report its length: trust the keystrokes
+        for _ in 0..<10 {
+            usleep(50_000)
+            if let a = size(), a != b { return true }
+        }
+        log("insert: keystrokes to \(pid) did not arrive")
+        lastKeysDropped = true
+        return false
+    }
+    /// True when keystrokes posted to the app were dropped (macOS did not let them through).
+    static var lastKeysDropped = false
+
+    /// Posts text as keystrokes on the calling thread. A newline is a real Return key.
+    static func postText(_ text: String, pid: pid_t?) {
+        if text == "\n" {
+            for down in [true, false] {
+                guard let e = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(kVK_Return), keyDown: down) else { continue }
+                e.flags = []
+                if let pid { e.postToPid(pid) } else { e.post(tap: tap) }
+            }
+            return
+        }
+        var chunks: [String] = []
+        var cur = ""
+        for ch in text {
+            if cur.utf16.count + String(ch).utf16.count > 20 { chunks.append(cur); cur = "" }
+            cur.append(ch)
+        }
+        if !cur.isEmpty { chunks.append(cur) }
+        let src = CGEventSource(stateID: .hidSystemState)
+        for c in chunks {
+            let units = Array(c.utf16)
+            for down in [true, false] {
+                guard let e = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: down) else { continue }
+                e.flags = []   // ignore any modifier the user is holding
+                units.withUnsafeBufferPointer { e.keyboardSetUnicodeString(stringLength: units.count, unicodeString: $0.baseAddress) }
+                if let sink = testSink { sink(e) }
+                else if let pid { e.postToPid(pid) } else { e.post(tap: tap) }
+            }
+            usleep(3000)   // some apps drop keystrokes that arrive all at once
+        }
     }
 
     /// The app's Paste menu item, found by its ⌘V shortcut so it works in any language.
@@ -1329,12 +1335,6 @@ enum Paster {
         return nil
     }
 
-    static func pressPaste(_ text: String, item: AXUIElement) -> Bool {
-        var e = AXError.success
-        Borrow.paste(text) { e = AXUIElementPerformAction(item, kAXPressAction as CFString) }
-        if e != .success { log("paste: press refused (AX \(e.rawValue))"); return false }
-        return true
-    }
     static func type(_ text: String, toPID pid: pid_t? = nil, done: (() -> Void)? = nil) {
         var chunks: [String] = []
         var cur = ""
@@ -1416,68 +1416,6 @@ final class KeepNotice: NSObject {
     @objc private func allowTapped() { close(); action?() }
     @objc private func closeTapped() { close() }
     private func close() { panel?.orderOut(nil); panel = nil }
-}
-
-/// Lends the clipboard to one paste and gives it back. The sentence is handed out lazily, so Saysy knows
-/// when the app has actually read it, and only then puts the user's own clipboard back. A slow app never
-/// gets the old clipboard by mistake, and back-to-back sentences never save Saysy's own text as "yours".
-final class Borrow: NSObject, NSPasteboardItemDataProvider {
-    private static var saved: [NSPasteboardItem]?   // the user's clipboard, while a paste is outstanding
-    private static var current: Borrow?
-    private let text: String
-    private var mark = 0
-    private var restoreWork: DispatchWorkItem?
-    private init(_ text: String) { self.text = text }
-
-    static func snapshot(_ pb: NSPasteboard) -> [NSPasteboardItem] {
-        pb.pasteboardItems?.map { it -> NSPasteboardItem in
-            let copy = NSPasteboardItem()
-            for t in it.types { if let d = it.data(forType: t) { copy.setData(d, forType: t) } }
-            return copy
-        } ?? []
-    }
-
-    static func paste(_ text: String, readTimeout: Double = 2.0, press: () -> Void) {
-        let pb = NSPasteboard.general
-        if let c = current, pb.changeCount == c.mark {
-            c.restoreWork?.cancel()            // still ours: keep the original saved clipboard
-        } else {
-            saved = snapshot(pb)               // the clipboard is the user's again
-        }
-        let b = Borrow(text)
-        current = b
-        pb.clearContents()
-        let it = NSPasteboardItem()
-        it.setDataProvider(b, forTypes: [.string])
-        it.setString("", forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
-        it.setString("", forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
-        pb.writeObjects([it])
-        b.mark = pb.changeCount
-        press()
-        b.schedule(after: readTimeout)         // if the app never reads it, give the clipboard back anyway
-    }
-
-    private func schedule(after s: Double) {
-        restoreWork?.cancel()
-        let w = DispatchWorkItem { [weak self] in self?.restore() }
-        restoreWork = w
-        DispatchQueue.main.asyncAfter(deadline: .now() + s, execute: w)
-    }
-
-    func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
-        item.setString(text, forType: .string)
-        DispatchQueue.main.async { self.schedule(after: 0.3) }   // read: restore shortly after
-    }
-
-    private func restore() {
-        guard Borrow.current === self else { return }
-        Borrow.current = nil
-        let pb = NSPasteboard.general
-        guard pb.changeCount == mark else { Borrow.saved = nil; return }   // the user copied something; keep it
-        pb.clearContents()
-        if let s = Borrow.saved, !s.isEmpty { pb.writeObjects(s) }
-        Borrow.saved = nil
-    }
 }
 
 enum Glass {
@@ -3201,7 +3139,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         held = out; heldBid = bid; heldAt = Date()
         if canType && Paster.lastRefused { axRefused[bid] = Date() }
         log("held: can't type into \(bid) (ax=\(AXIsProcessTrusted()) noTextBox=\(Paster.lastNoTextBox))")
-        if canType && Paster.lastNoTextBox {
+        if canType && Paster.lastKeysDropped && !askedThisLaunch.contains(bid) {
+            // The app is allowed, but macOS dropped the keystrokes Saysy sent it. Only "every app" lets them through.
+            askedThisLaunch.insert(bid)
+            keepNotice.show(title: "Saysy can't type in \(name) yet",
+                            body: "This app needs Saysy allowed for every app. Select Saysy and turn it on.",
+                            button: "Allow…") { [weak self] in self?.requestAX(everyApp: true) }
+        } else if canType && Paster.lastNoTextBox {
             if final { hud.show("Click into a text box, then talk.", for: 3) }
         } else if Self.neverOffer.contains(bid) {
             if final { hud.show("Saysy can't type in \(name).", for: 3) }
@@ -3417,39 +3361,18 @@ if CommandLine.arguments.contains("--dump-menu") {
     d.menuNeedsUpdate(menu); print("after 10 min: " + menu.items.map { $0.isSeparatorItem ? "|" : $0.title }.joined(separator: " / "))
     exit(0)
 }
-/// `--test-paste-restore`: a slow reader (1 s) and two pastes in a row must each get their sentence,
-/// and the user's clipboard must come back afterwards.
-if CommandLine.arguments.contains("--test-paste-restore") {
+/// `--test-postpid <pid> <text>`: posts the text as keystrokes to one app only (no window of Saysy's,
+/// no clipboard) and prints whether macOS allows it and whether the clipboard changed.
+if let i = CommandLine.arguments.firstIndex(of: "--test-postpid"), i + 2 < CommandLine.arguments.count, let pid = pid_t(CommandLine.arguments[i + 1]) {
     _ = NSApplication.shared
-    setvbuf(stdout, nil, _IOLBF, 0)
-    let pb = NSPasteboard.general
-    let original = Borrow.snapshot(pb)
-    pb.clearContents(); pb.setString("USER CLIPBOARD", forType: .string)
-    func spin(_ s: Double) { RunLoop.main.run(until: Date().addingTimeInterval(s)) }
-    var ok = true
-    func check(_ name: String, _ c: Bool) { print("\(c ? "PASS" : "FAIL")  \(name)"); if !c { ok = false } }
-    var got1: String?, got2: String?
-    // Read like another app would: from a separate process.
-    func pbpaste() -> String? {
-        let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/pbpaste")
-        let o = Pipe(); p.standardOutput = o
-        try? p.run(); p.waitUntilExit()
-        return String(data: o.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)
-    }
-    Borrow.paste("First sentence. ") {
-        DispatchQueue.global().asyncAfter(deadline: .now() + 1.0) { got1 = pbpaste() }
-    }
-    spin(1.2)
-    check("slow app (1 s) gets the sentence, not the old clipboard", got1 == "First sentence. ")
-    Borrow.paste("Second. ") { DispatchQueue.global().async { got2 = pbpaste() } }
-    spin(0.5)
-    Borrow.paste("Third. ") {}
-    spin(2.5)
-    check("back to back pastes each get their own sentence", got2 == "Second. ")
-    check("the user's clipboard comes back", pb.string(forType: .string) == "USER CLIPBOARD")
-    pb.clearContents(); if !original.isEmpty { pb.writeObjects(original) }
-    print(ok ? "ALL PASS" : "SOME FAILED")
-    exit(ok ? 0 : 1)
+    let app = AXUIElementCreateApplication(pid)
+    var v: CFTypeRef?
+    let e = AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &v)
+    let before = NSPasteboard.general.changeCount
+    Paster.postText(CommandLine.arguments[i + 2], pid: pid)
+    print("trusted=\(AXIsProcessTrusted()) postEvents=\(CGPreflightPostEventAccess()) axOnTarget=\(e.rawValue) clipboard \(before) -> \(NSPasteboard.general.changeCount)")
+    fflush(stdout)
+    exit(0)
 }
 /// `--test-live clip.wav`: streams a 16 kHz mono WAV to Claude in real time (no window, no typing) and prints
 /// when each piece of text would be typed, and how far behind the speech it is.
