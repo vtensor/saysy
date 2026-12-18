@@ -1,6 +1,10 @@
 <p align="center">
-  <img src=".github/assets/banner.svg" alt="Saysy. Talk anywhere. Saysy types for you." width="820">
+  <img src=".github/assets/logo.svg" alt="Saysy app icon" width="140">
 </p>
+
+<h1 align="center">Saysy</h1>
+
+<p align="center">Talk anywhere. Saysy types for you.</p>
 
 <p align="center">
   <a href="#install"><strong>Install</strong></a> &middot;
@@ -72,11 +76,19 @@ The installers are short shell scripts. Read them first if you like: [`install.s
 <details>
 <summary><strong>Uninstall</strong></summary>
 
-| Platform | Steps |
-| :- | :- |
-| macOS | Quit Saysy, then delete `~/Applications/Saysy.app` and `~/Library/Application Support/Saysy` |
-| Linux | `sudo apt remove saysy`, or delete `~/.local/bin/Saysy.AppImage` |
-| Windows | Settings, Apps, Saysy, Uninstall |
+**macOS and Linux**
+
+```bash
+curl -fsSL https://vtensor.github.io/saysy/uninstall | bash
+```
+
+**Windows** (PowerShell)
+
+```powershell
+irm https://vtensor.github.io/saysy/uninstall.ps1 | iex
+```
+
+This removes the app, its settings, local models and login item. Your screen recordings are kept.
 </details>
 
 ## Usage
@@ -146,11 +158,13 @@ On macOS 27 and later, app control is in System Settings, Privacy and Security, 
 ## Building from source
 
 ```
-mac/        Native Swift app for macOS
-desktop/    Tauri 2 and Rust app for Windows and Linux
-docs/       Short install links served by GitHub Pages
-install.sh  Installer for macOS and Linux
-install.ps1 Installer for Windows
+mac/            Native Swift app for macOS
+desktop/        Tauri 2 and Rust app for Windows and Linux
+docs/           Short install links served by GitHub Pages
+install.sh      Installer for macOS and Linux
+install.ps1     Installer for Windows
+uninstall.sh    Uninstaller for macOS and Linux
+uninstall.ps1   Uninstaller for Windows
 ```
 
 **macOS**

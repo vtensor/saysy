@@ -47,7 +47,7 @@ if ! command -v ffmpeg >/dev/null 2>&1; then
   say "Optional: screen recording needs ffmpeg (for example: sudo apt install ffmpeg)."
 fi
 if [ "${XDG_SESSION_TYPE:-}" = "wayland" ]; then
-  say "Note: on Wayland, typing into other apps may be limited. Saysy then copies the text for Ctrl+V."
+  say "Note: some Wayland desktops block typing into other apps. Saysy tells you when that happens."
 fi
 
 nohup "$BIN" >/dev/null 2>&1 &
@@ -55,7 +55,7 @@ cat <<MSG
 
   Saysy is installed and running. Look for the waves icon in your tray.
 
-  1. Just talk. Each sentence is typed where your cursor is.
+  1. Just talk. Your words are typed where your cursor is.
   2. Say "screenshot" on its own to paste the screen.
   3. Ctrl+Alt+D pauses and resumes.
 

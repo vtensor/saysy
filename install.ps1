@@ -17,4 +17,4 @@ if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
 Start-Process $exe
 Write-Host ""
 Write-Host "Saysy is installed and running. Look for the waves icon in the system tray."
-Write-Host "Just talk: each sentence is typed where your cursor is. Ctrl+Alt+D pauses and resumes."
+Write-Host "Just talk: your words are typed where your cursor is. Ctrl+Alt+D pauses and resumes."
