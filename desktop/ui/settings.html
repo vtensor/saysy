@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Saysy Settings</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f2f2f4,#1c1c1e);--card:light-dark(#fff,#2a2a2d);--ink:light-dark(#111,#f2f2f2);--grey:light-dark(#6b6b70,#9a9aa0);--line:light-dark(#e2e2e6,#3a3a3e);--ok:light-dark(#6b6b70,#9a9aa0)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,"Segoe UI",Ubuntu,sans-serif;padding:18px 20px 24px}
+h1{font-size:20px;margin:0 0 2px}.sub{color:var(--grey);margin:0 0 16px}
+h2{font-size:12px;font-weight:600;color:var(--grey);margin:18px 4px 6px}
+.card{background:var(--card);border-radius:10px;padding:2px 14px}
+.row{display:flex;align-items:center;gap:10px;min-height:44px;padding:8px 0;border-bottom:1px solid var(--line)}
+.row:last-child{border-bottom:0}
+.row .grow{flex:1;min-width:0}.row small{display:block;color:var(--grey)}
+.ok{color:var(--ok);font-weight:600}.warn{color:var(--grey)}
+button{font:inherit;padding:5px 12px;border-radius:7px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer}
+button:hover{border-color:var(--grey)}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--grey);outline-offset:2px}
+button.primary{background:var(--ink);color:var(--card);border-color:var(--ink)}
+select{font:inherit;padding:4px 8px;border-radius:7px;border:1px solid var(--line);background:var(--card);color:var(--ink)}
+input[type=radio],input[type=checkbox]{width:16px;height:16px;accent-color:var(--ink)}
+progress{width:100%;height:6px}
+#sheet{position:fixed;inset:0;background:rgba(0,0,0,.35);display:none;align-items:center;justify-content:center}
+#sheet .box{background:var(--card);border-radius:12px;padding:18px;width:400px;box-shadow:0 10px 40px rgba(0,0,0,.3)}
+#sheet ol{padding-left:20px}#sheet .btns{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}
+.hint{color:var(--grey);font-size:13px;padding:6px 0}
+#test-out{color:var(--grey);font-size:13px}
+kbd{font:12px ui-monospace,monospace;border:1px solid var(--line);border-radius:4px;padding:1px 5px}
+</style></head><body>
+<h1>Saysy</h1>
+<p class="sub">Talk anywhere. Saysy types for you.</p>
+
+<h2>Transcription</h2>
+<div class="card" id="engines"></div>
+<div class="card" id="local" style="margin-top:8px;display:none"></div>
+
+<h2>General</h2>
+<div class="card">
+  <div class="row"><div class="grow">Language</div>
+    <select id="language"><option value="en">English</option><option value="hi">Hindi (हिन्दी)</option></select></div>
+  <div class="row"><div class="grow">Type into the field you're in<small>Off: text is copied, and you press Ctrl+V.</small></div><input type="checkbox" id="type_into_fields"></div>
+  <div class="row"><div class="grow">Start listening when Saysy opens</div><input type="checkbox" id="start_listening"></div>
+  <div class="row"><div class="grow">Open at login</div><input type="checkbox" id="autostart"></div>
+  <div class="row"><div class="grow">Pause and resume</div><kbd>Ctrl</kbd><kbd>Alt</kbd><kbd>D</kbd></div>
+  <div class="row"><div class="grow">Test the microphone and engine<small id="test-out">Records 3 seconds and shows what it heard.</small></div><button id="test">Test</button></div>
+</div>
+
+<h2>Voice commands</h2>
+<div class="card">
+  <div class="row"><div class="grow">“Screenshot”<small>Pastes or copies the screen under your mouse.</small></div></div>
+  <div class="row"><div class="grow">“Screen record”, then “Stop”<small>Saves to Videos/Saysy. Needs ffmpeg.</small></div></div>
+  <div class="row"><div class="grow">“New line” and “Stop listening”</div></div>
+  <div class="hint">Say a command on its own, then pause. Inside a sentence it's typed as text.</div>
+</div>
+
+<h2>About</h2>
+<div class="card">
+  <div class="row"><div class="grow">Saysy <span id="ver"></span><small>Found a problem? Open an issue at github.com/vtensor/saysy.</small></div></div>
+</div>
+
+<div id="sheet"><div class="box">
+  <b id="sheet-title">Download the local model?</b>
+  <p class="hint" style="padding:4px 0 0">This downloads to your computer, then runs fully offline:</p>
+  <ol id="sheet-list"></ol>
+  <div class="btns"><button id="sheet-cancel">Cancel</button><button class="primary" id="sheet-ok">Download</button></div>
+</div></div>
+
+<script>
+{
+const T = window.__TAURI__, inv = T.core.invoke, on = T.event.listen;
+T.app.getVersion().then(v => document.getElementById('ver').textContent = v);
+let S = null, ST = null, pendingModel = null, prevEngine = null, downloading = null, progress = {};
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const mb = b => Math.round(b / 1e6) + ' MB';
+
+async function load() {
+  S = await inv('get_settings'); ST = await inv('get_status');
+  for (const k of ['type_into_fields', 'start_listening']) $(k).checked = !!S[k];
+  $('language').value = S.language; $('autostart').checked = ST.autostart;
+  render();
+}
+async function save() { await inv('save_settings', { settings: S }); }
+
+function engineRow(id, title, sub, status) {
+  return `<div class="row"><input type="radio" name="eng" value="${id}" ${S.engine === id ? 'checked' : ''} aria-label="${esc(title)}">
+    <div class="grow">${esc(title)}<small>${esc(sub)}</small></div>${status}</div>`;
+}
+function render() {
+  const cs = ST.claude_connected ? (ST.claude_expired ? '<span class="warn">Login expired</span> <button data-connect="claude">Refresh…</button>' : '<span class="ok">Connected ✓</span>') : '<button data-connect="claude">Connect…</button>';
+  const xs = ST.codex_connected ? '<span class="ok">Connected ✓</span>' : '<button data-connect="codex">Connect…</button>';
+  const local = ST.local_available ? engineRow('local', 'Local model', 'Runs offline on this computer. Download required.', '') : '';
+  $('engines').innerHTML = engineRow('claude', 'Claude Code', 'Your Claude subscription.', cs) + engineRow('codex', 'Codex', 'Your ChatGPT subscription.', xs) + local;
+  const L = $('local');
+  L.style.display = S.engine === 'local' ? 'block' : 'none';
+  if (S.engine === 'local') {
+    L.innerHTML = ST.models.map(m => {
+      const sel = S.local_model === m.id;
+      let right;
+      if (downloading === m.id) right = `<button data-cancel>Cancel</button>`;
+      else if (m.installed) right = `<span class="ok">Ready ✓</span> <button data-remove="${m.id}">Remove</button>`;
+      else right = `<button data-dl="${m.id}">Download ${mb(m.bytes)}</button>`;
+      const p = downloading === m.id ? `<progress max="1" value="${progress[m.id] || 0}"></progress>` : '';
+      const hindi = (!m.multilingual && S.language === 'hi') ? '<small>English only. Hindi needs Multilingual.</small>' : '';
+      return `<div class="row"><input type="radio" name="lm" value="${m.id}" ${sel ? 'checked' : ''} aria-label="${esc(m.title)}">
+        <div class="grow">${esc(m.title)}<small>${esc(m.note)}</small>${hindi}${p}</div>${right}</div>`;
+    }).join('') + '<div class="hint">The speech engine (transcribe.cpp) is built into Saysy and uses your graphics card when it can.</div>';
+  }
+}
+
+document.addEventListener('change', async e => {
+  const t = e.target;
+  if (t.name === 'eng') {
+    prevEngine = S.engine; S.engine = t.value;
+    const m = ST.models.find(m => m.id === S.local_model);
+    if (S.engine === 'local' && m && !m.installed) { askDownload(m.id); return; }
+    await save(); render();
+  } else if (t.name === 'lm') {
+    S.local_model = t.value;
+    const m = ST.models.find(m => m.id === t.value);
+    if (!m.installed) { askDownload(m.id); return; }
+    await save(); render();
+  } else if (t.id === 'language') { S.language = t.value; await save(); render(); }
+  else if (t.id === 'autostart') { try { await inv('set_autostart', { on: t.checked }); } catch (err) { t.checked = !t.checked; } }
+  else if (t.id in (S || {})) { S[t.id] = t.checked; await save(); }
+});
+
+document.addEventListener('click', async e => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.connect) { try { await inv('connect', { engine: b.dataset.connect }); } catch (err) { $('test-out').textContent = err; } }
+  else if (b.dataset.dl) askDownload(b.dataset.dl);
+  else if (b.dataset.remove) { await inv('remove_model', { id: b.dataset.remove }); ST = await inv('get_status'); if (S.engine === 'local' && S.local_model === b.dataset.remove) { S.engine = 'claude'; await save(); } render(); }
+  else if (b.hasAttribute('data-cancel')) inv('cancel_download');
+  else if (b.id === 'test') { $('test-out').textContent = 'Listening for 3 seconds…'; b.disabled = true; await inv('test_engine'); }
+});
+
+function askDownload(id) {
+  const m = ST.models.find(m => m.id === id); pendingModel = id;
+  $('sheet-title').textContent = 'Download ' + m.title + '?';
+  $('sheet-list').innerHTML = `<li>The speech model, ${mb(m.bytes)}</li><li>The engine that runs it: already built into Saysy</li>`;
+  $('sheet').style.display = 'flex'; $('sheet-ok').focus();
+}
+$('sheet-cancel').onclick = async () => {
+  $('sheet').style.display = 'none'; pendingModel = null;
+  S = await inv('get_settings'); render(); // nothing changed, nothing downloaded
+};
+$('sheet-ok').onclick = async () => {
+  $('sheet').style.display = 'none';
+  S.engine = 'local'; S.local_model = pendingModel; downloading = pendingModel; progress[pendingModel] = 0;
+  render(); inv('download_model', { id: pendingModel });
+};
+
+on('download-progress', e => { const [id, got, total] = e.payload; progress[id] = got / total; const p = document.querySelector('progress'); if (p) p.value = progress[id]; });
+on('download-done', async e => {
+  const [id, err] = e.payload; downloading = null; ST = await inv('get_status');
+  if (err) { $('test-out').textContent = err; S = await inv('get_settings'); }
+  else { S.engine = 'local'; S.local_model = id; await save(); $('test-out').textContent = 'Local model ready.'; }
+  render();
+});
+on('test-result', e => { const r = e.payload; $('test').disabled = false; $('test-out').textContent = (r.ok ? '“' + r.text + '”' : r.text) + '  (' + (r.ms / 1000).toFixed(1) + ' s)'; });
+window.addEventListener('focus', async () => { if (S) { ST = await inv('get_status'); render(); } });
+load();
+}
+</script></body></html>

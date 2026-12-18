@@ -1,0 +1,32 @@
+name: Report a problem
+description: Something in Saysy isn't working as expected
+labels: [bug]
+body:
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Your computer
+      options: [Mac, Windows, Linux]
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: System version
+      placeholder: e.g. macOS 27.3, Windows 11, Ubuntu 24.04
+  - type: dropdown
+    id: engine
+    attributes:
+      label: Speech engine
+      options: [Claude, Codex, Apple, Local Multilingual, Local High accuracy English]
+  - type: input
+    id: app
+    attributes:
+      label: App you were talking into
+      placeholder: e.g. Slack, Chrome, Notes
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what you expected
+    validations:
+      required: true

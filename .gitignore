@@ -1,0 +1,6 @@
+target/
+desktop/src-tauri/gen/
+node_modules/
+.DS_Store
+*.part
+desktop/src-tauri/icons/
