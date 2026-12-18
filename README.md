@@ -5,7 +5,7 @@
 <p align="center">Talk anywhere. Saysy types for you.</p>
 
 <p align="center">
-  <a href="https://www.npmjs.com/package/saysy"><img alt="npm" src="https://img.shields.io/npm/v/saysy?style=flat-square&label=npm&color=a68a64"></a>
+  <a href="https://github.com/vtensor/saysy/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/vtensor/saysy?style=flat-square&label=release&color=5e7a91"></a>
   <a href="https://github.com/vtensor/saysy/actions/workflows/desktop.yml"><img alt="Build" src="https://img.shields.io/github/actions/workflow/status/vtensor/saysy/desktop.yml?style=flat-square&branch=main&label=build&color=6a8a73"></a>
   <img alt="macOS, Windows and Linux" src="https://img.shields.io/badge/platforms-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-6a8a73?style=flat-square">
 </p>
