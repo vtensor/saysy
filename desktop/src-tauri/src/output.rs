@@ -1,5 +1,5 @@
-//! Putting results where the user is: typing into the focused field (paste, then restore the
-//! clipboard), clipboard-only fallback, screenshots and screen recordings.
+//! Putting results where the user is: typing into the focused field with keystrokes, the clipboard
+//! only in Copy mode, screenshots and screen recordings.
 
 use enigo::{Direction, Enigo, Key, Keyboard, Settings as EnigoSettings};
 use std::path::PathBuf;
@@ -21,8 +21,8 @@ pub fn press_enter() -> anyhow::Result<()> {
 }
 
 /// Types text into the focused field with direct keystrokes, so the clipboard is never touched.
-/// Returns Ok(false) when typing isn't possible here (for example some Wayland desktops); the caller
-/// then falls back to the clipboard.
+/// Returns Ok(false) when typing isn't possible here (for example some Wayland desktops). The caller
+/// then tells the user; it never falls back to the clipboard.
 pub fn type_text(text: &str) -> anyhow::Result<bool> {
     let Ok(mut e) = Enigo::new(&EnigoSettings::default()) else { return Ok(false) };
     Ok(e.text(text).is_ok())

@@ -84,8 +84,8 @@ fn toggle(app: &AppHandle) {
     set_listening(app, !on);
 }
 
-/// Voice activity detection: an adaptive noise floor, 0.5 s of pre-roll, and a sentence ends after
-/// 0.9 s of silence. Each finished sentence goes to the transcription worker.
+/// Voice activity detection: an adaptive noise floor and 0.5 s of pre-roll. Claude streams while you
+/// talk; for other engines each finished phrase goes to the transcription worker.
 fn spawn_vad(app: AppHandle, rx: Receiver<Vec<f32>>) {
     std::thread::Builder::new()
         .name("saysy-vad".into())
@@ -138,19 +138,20 @@ fn spawn_vad(app: AppHandle, rx: Receiver<Vec<f32>>) {
                             }
                             continue;
                         }
-                        // A sentence ends on a 0.9 s pause. Long speech is never held back: after 8 s a
-                        // short breath (0.25 s) ends the piece, and at 12 s it is cut and the next starts at once.
+                        // Engines without streaming (Codex, local) get one phrase at a time, so text keeps up
+                        // with you: a phrase ends on a 0.7 s pause, or on a short breath (0.3 s) once it is
+                        // 2.5 s long, and at 8 s it is cut and the next starts at once.
                         let long = now.duration_since(started);
                         let quiet = now.duration_since(last_voice);
-                        let hard_cut = long > Duration::from_secs(12);
-                        if quiet > Duration::from_millis(900) || (long > Duration::from_secs(8) && quiet > Duration::from_millis(250)) || hard_cut {
+                        let hard_cut = long > Duration::from_secs(8);
+                        if quiet > Duration::from_millis(700) || (long > Duration::from_millis(2500) && quiet > Duration::from_millis(300)) || hard_cut {
                             let pcm = utter.take().unwrap();
                             // Too little voice: a cough or a key click, not speech.
                             if voiced >= 4 && pcm.len() > audio::RATE as usize / 3 {
                                 let _ = state.jobs.send(Job::Utterance(pcm));
                             }
                             loud_run = 0;
-                            if hard_cut && quiet < Duration::from_millis(250) {
+                            if hard_cut && quiet < Duration::from_millis(300) {
                                 utter = Some(Vec::new());
                                 started = now;
                                 voiced = 0;
@@ -274,8 +275,12 @@ fn handle_text(app: &AppHandle, text: &str, s: &Settings) {
         commands::Action::Type(t) if t.is_empty() => {}
         commands::Action::Type(t) => {
             let out = format!("{t} ");
-            let typed = s.type_into_fields && output::type_text(&out).unwrap_or(false);
-            if !typed && output::copy_text_expiring(&out, 30).is_ok() {
+            if s.type_into_fields {
+                // Typing mode never touches the clipboard. If this desktop blocks typed input, say so.
+                if !output::type_text(&out).unwrap_or(false) {
+                    toast(app, "Saysy can't type here. Turn on Copy to clipboard in Settings to copy instead.", 4.0);
+                }
+            } else if output::copy_text_expiring(&out, 30).is_ok() {
                 toast(app, "Copied. Press Ctrl+V", 2.0);
             }
         }
@@ -587,6 +592,7 @@ pub fn run() {
     let _ = env_logger::try_init();
     let (jobs_tx, jobs_rx) = mpsc::channel::<Job>();
     let settings = Settings::load().sanitized();
+    settings.save(); // write the file on first launch, so Settings always has one to read
     let start_on = settings.start_listening;
     let first_run = !settings.onboarded;
 
