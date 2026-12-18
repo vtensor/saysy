@@ -2700,6 +2700,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     if let el { AXUIElementCopyAttributeValue(el, kAXRoleAttribute as CFString, &role) }
                     var bar: CFTypeRef?
                     let barErr = AXUIElementCopyAttributeValue(app, kAXMenuBarAttribute as CFString, &bar)
+                    print("app check \(bid): allowed=\(err != .apiDisabled)"); fflush(stdout)
                     log("app check \(bid): allowed=\(err != .apiDisabled) focus=\(role as? String ?? "none (\(err.rawValue))") menuBar=\(barErr == .success) paste=\(Paster.findPaste(app) != nil)")
                 }
             }
@@ -3189,15 +3190,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             log("typed \(out.count) chars into \(bid) via accessibility")
             if !settings.model.typedApps.contains(name) { settings.model.typedApps.append(name) }
             if blockedBid == bid { blockedApp = nil; blockedBid = nil }
-            // macOS's own prompt only offers "Allow Until Tomorrow". The first time Saysy types into an app,
-            // offer once to make it permanent. Not needed when every app is allowed.
-            var told = Set(UserDefaults.standard.stringArray(forKey: "keepNoticeApps") ?? [])
-            if !CGPreflightPostEventAccess(), !told.contains(bid) {
-                told.insert(bid); UserDefaults.standard.set(Array(told), forKey: "keepNoticeApps")
-                keepNotice.show(title: "Keep Saysy working in \(name)?",
-                                body: "macOS may only allow it until tomorrow. Select Saysy, press Choose Apps, and tick \(name).",
-                                button: "Allow Always…") { [weak self] in self?.requestAX() }
-            }
             return
         }
         if canType && CGPreflightPostEventAccess() {
@@ -3213,7 +3205,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if final { hud.show("Click into a text box, then talk.", for: 3) }
         } else if Self.neverOffer.contains(bid) {
             if final { hud.show("Saysy can't type in \(name).", for: 3) }
-        } else if !askedThisLaunch.contains(bid) {
+        } else if (!canType || Paster.lastRefused) && !askedThisLaunch.contains(bid) {
+            // Only when macOS really refused Saysy for this app (or nothing is allowed yet).
             askedThisLaunch.insert(bid)
             blockedApp = name; blockedBid = bid; blockedAt = Date()
             keepNotice.show(title: "Give Saysy access to \(name)",
