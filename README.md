@@ -2,8 +2,6 @@
   <img src=".github/assets/logo.svg" alt="Saysy app icon" width="140">
 </p>
 
-<h1 align="center">Saysy</h1>
-
 <p align="center">Talk anywhere. Saysy types for you.</p>
 
 <p align="center">
