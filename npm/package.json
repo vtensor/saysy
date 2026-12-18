@@ -1,7 +1,7 @@
 {
   "name": "saysy",
   "version": "0.1.1",
-  "description": "Voice dictation that types into any app, using your Claude Code or Codex login.",
+  "description": "Voice typing for any app. Works with your Claude Code or Codex subscription, or free offline models.",
   "bin": { "saysy": "bin/saysy.js" },
   "files": ["bin"],
   "os": ["darwin", "linux", "win32"],

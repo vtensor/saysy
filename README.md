@@ -12,9 +12,11 @@
 
 ---
 
-Saysy is voice typing for your whole computer. Click into any text field, talk, and your words appear at the cursor while you speak. It sits quietly in the menu bar or system tray and works in every app: browsers, Slack, Notes, editors, terminals.
+Saysy is voice typing for your whole computer. Click into any text field, talk, and your words appear at the cursor as you speak. It works in every app, from browsers and Slack to Notes, editors and terminals.
 
-It runs on subscriptions you already have. Sign in with **Claude Code** or **Codex** and there is nothing new to pay for and no API key to manage. Prefer offline? Run a local speech model instead.
+**Bring the subscription you already have.** Saysy runs on your Claude Code or Codex subscription. No API keys, nothing extra to pay.
+
+**No subscription? No problem.** Use free, open-source speech models that run right on your computer, fully offline.
 
 ### Installation
 
@@ -53,11 +55,11 @@ Each one removes the app, its settings, local models and login item. Your screen
 
 ### Features
 
-- **Live typing.** Words appear about a second behind your voice, in any app.
-- **Your subscription, no API keys.** Uses your Claude Code or Codex sign-in, and switches between them if one signs out.
-- **Offline when you want it.** Apple's on-device engine on Mac, or Whisper and Parakeet models on any platform.
-- **Voice commands.** Say "screenshot", "screen record", "new line" or "stop listening" on their own.
-- **Private by design.** No logs, no stored transcripts, audio sent only while you speak.
+- **Types as you speak.** Your words land in the app you are using, live, no copy and paste.
+- **Claude Code or Codex.** Sign in with either one. Have both? Saysy keeps going if one signs out.
+- **Free and offline.** Whisper and Parakeet open-source models on any platform, and Apple's on-device speech on Mac.
+- **Voice commands.** Say "screenshot", "screen record", "new line" or "stop listening".
+- **Everywhere you work.** macOS, Windows and Linux, from the menu bar or system tray.
 
 ### Voice commands
 
@@ -75,13 +77,10 @@ Pause or resume any time with <kbd>⌃</kbd> <kbd>⌥</kbd> <kbd>D</kbd> on Mac,
 | Guide | What it covers |
 | :- | :- |
 | [Using Saysy](docs/usage.md) | Listening, voice commands, typing and the clipboard |
-| [Speech engines](docs/engines.md) | Claude Code, Codex, Apple and the local models compared |
+| [Speech engines](docs/engines.md) | Claude Code, Codex and the free offline models |
 | [Permissions](docs/permissions.md) | What each system asks for, and why |
 | [Privacy](docs/privacy.md) | What leaves your computer, and what never does |
 | [Contributing](CONTRIBUTING.md) | Reporting problems and building from source |
-
-> [!NOTE]
-> The Claude Code and Codex speech services are the ones those apps use for their own voice input. They are not public APIs and may change. The offline engines keep working if they do.
 
 ### Community
 

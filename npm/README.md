@@ -1,6 +1,6 @@
 # saysy
 
-Voice dictation for macOS, Windows and Linux that types into any app, using your Claude Code or Codex login.
+Voice typing for macOS, Windows and Linux. Talk, and your words appear in any app. Works with your Claude Code or Codex subscription, or free offline models.
 
 ```bash
 npm install -g saysy
