@@ -1,6 +1,7 @@
 pub mod audio;
 pub mod commands;
 pub mod engines;
+pub mod focus;
 pub mod models;
 pub mod output;
 pub mod settings;
@@ -221,6 +222,7 @@ fn spawn_worker(app: AppHandle, rx: Receiver<Job>) {
                         let recording = app.state::<State>().recording.lock().unwrap().is_some();
                         let typing = s.type_into_fields && !recording;
                         let mut typer = engines::claude::LiveTyper::default();
+                        typer.field_focused = focus::text_field_focused() == Some(true);
                         let r = engines::claude::stream(rx, &s.language, |partial| {
                             if typing {
                                 if let Some(piece) = typer.next(partial) {
@@ -271,7 +273,8 @@ fn spawn_worker(app: AppHandle, rx: Receiver<Job>) {
 fn handle_text(app: &AppHandle, text: &str, s: &Settings) {
     let state = app.state::<State>();
     let recording = state.recording.lock().unwrap().is_some();
-    match commands::parse(text, recording) {
+    let focused = focus::text_field_focused() == Some(true);
+    match commands::parse(text, recording, focused) {
         commands::Action::Type(t) if t.is_empty() => {}
         commands::Action::Type(t) => {
             let out = format!("{t} ");

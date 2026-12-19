@@ -250,11 +250,13 @@ fn stream_inner(
 /// Types a live transcript as it settles. The service resends the whole phrase so far and may still
 /// revise it, so a word goes out only once it is not the last word and has come back unchanged in two
 /// updates in a row. Work is done in whole words, never characters, so a revised word can never leave
-/// half a word behind. Nothing goes out before 3 words, so a short voice command is never typed.
+/// half a word behind. Words that could still become a voice command ("new" before "line") wait.
 #[derive(Default)]
 pub struct LiveTyper {
     sent: Vec<String>,
     prev: Vec<String>,
+    /// A text field has focus, so screenshot and recording words are plain text and never wait.
+    pub field_focused: bool,
 }
 
 fn norm(w: &str) -> String {
@@ -293,7 +295,7 @@ impl LiveTyper {
     pub fn next(&mut self, partial: &str) -> Option<String> {
         let words: Vec<&str> = partial.split_whitespace().collect();
         let prev = std::mem::replace(&mut self.prev, words.iter().map(|w| w.to_string()).collect());
-        if words.len() < 3 {
+        if crate::commands::could_be_command(partial, self.field_focused) {
             return None;
         }
         // Settled: every word but the last, as far as the previous update agrees word for word.
@@ -376,7 +378,19 @@ mod tests {
     }
 
     #[test]
+    fn first_words_go_out_without_waiting_for_three() {
+        let mut t = LiveTyper::default();
+        assert_eq!(t.next("I think"), None);
+        assert_eq!(t.next("I think").as_deref(), Some("I"));
+    }
+
+    #[test]
     fn short_commands_are_not_typed_live() {
+        let mut t = LiveTyper::default();
+        assert_eq!(t.next("new line"), None);
+        assert_eq!(t.next("new line"), None);
+        assert_eq!(t.next("take a"), None);
+        assert_eq!(t.next("take a"), None);
         let mut t = LiveTyper::default();
         assert_eq!(t.next("screenshot"), None);
         assert_eq!(t.next("screenshot"), None);
