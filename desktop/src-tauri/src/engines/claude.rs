@@ -247,50 +247,139 @@ fn stream_inner(
     Ok(latest.trim().to_string())
 }
 
-/// Decides what to type from a cumulative partial: hold back the last word (it may still grow or take
-/// a comma), wait for 5 words (so a lone command like "screenshot" is never typed), and only extend.
-/// Returns the new piece to type, if any, and updates `sent`.
-pub fn next_piece(partial: &str, sent: &mut String) -> Option<String> {
-    if partial.split_whitespace().count() < 5 {
-        return None;
-    }
-    let cut = partial.trim_end().rfind(char::is_whitespace)?;
-    let stable = partial[..cut].trim_start();
-    if stable.len() <= sent.len() || !stable.starts_with(sent.as_str()) {
-        return None; // Nothing new, or the server revised earlier words: keep what's typed.
-    }
-    let mut piece = stable[sent.len()..].to_string();
-    if sent.is_empty() {
-        piece = piece.trim_start().to_string();
-    }
-    *sent = stable.to_string();
-    Some(piece)
+/// Types a live transcript as it settles. The service resends the whole phrase so far and may still
+/// revise it, so a word goes out only once it is not the last word and has come back unchanged in two
+/// updates in a row. Work is done in whole words, never characters, so a revised word can never leave
+/// half a word behind. Nothing goes out before 3 words, so a short voice command is never typed.
+#[derive(Default)]
+pub struct LiveTyper {
+    sent: Vec<String>,
+    prev: Vec<String>,
 }
 
-/// The rest to type once the final text is in.
-pub fn final_piece(final_text: &str, sent: &str) -> Option<String> {
-    let f = final_text.trim();
-    if sent.is_empty() {
-        return None; // Nothing typed yet: the caller handles it as a whole sentence (commands too).
+fn norm(w: &str) -> String {
+    w.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+impl LiveTyper {
+    pub fn is_empty(&self) -> bool {
+        self.sent.is_empty()
     }
-    if f.starts_with(sent) {
-        Some(f[sent.len()..].to_string())
-    } else {
-        Some(String::new()) // Revised: keep what's typed, never type it twice.
+
+    /// Where the untyped words start in `words`. Usually right after the last typed word, found near
+    /// where it should be. If the service has since merged or split a word ("say see" became "Saysy"),
+    /// it is the point whose letters so far best match the letters already typed.
+    fn start(&self, words: &[&str]) -> usize {
+        let n = self.sent.len();
+        let Some(last) = self.sent.last().map(|w| norm(w)) else { return 0 };
+        for j in [n - 1, n.saturating_sub(2), n, n.saturating_sub(3), n + 1] {
+            if j < words.len() && norm(words[j]) == last {
+                return j + 1;
+            }
+        }
+        let typed: usize = self.sent.iter().map(|w| norm(w).len()).sum();
+        let (mut best, mut best_gap, mut len) = (0, typed, 0usize);
+        for (i, w) in words.iter().enumerate() {
+            len += norm(w).len();
+            let gap = len.abs_diff(typed);
+            if gap < best_gap {
+                (best, best_gap) = (i + 1, gap);
+            }
+        }
+        best
+    }
+
+    /// The newly settled words of a live update, ready to type, or None.
+    pub fn next(&mut self, partial: &str) -> Option<String> {
+        let words: Vec<&str> = partial.split_whitespace().collect();
+        let prev = std::mem::replace(&mut self.prev, words.iter().map(|w| w.to_string()).collect());
+        if words.len() < 3 {
+            return None;
+        }
+        // Settled: every word but the last, as far as the previous update agrees word for word.
+        let mut settled = 0;
+        while settled + 1 < words.len() && prev.get(settled).map(String::as_str) == Some(words[settled]) {
+            settled += 1;
+        }
+        let from = self.start(&words);
+        if settled <= from {
+            return None;
+        }
+        let new = &words[from..settled];
+        let piece = if self.sent.is_empty() { new.join(" ") } else { format!(" {}", new.join(" ")) };
+        self.sent.extend(new.iter().map(|w| w.to_string()));
+        Some(piece)
+    }
+
+    /// What is left to type once the final text is in, ending with a space. None when nothing was
+    /// typed live, so the caller handles the whole phrase (and voice commands) itself.
+    pub fn finish(&mut self, final_text: &str) -> Option<String> {
+        if self.sent.is_empty() {
+            return None;
+        }
+        let words: Vec<&str> = final_text.split_whitespace().collect();
+        let from = self.start(&words).min(words.len());
+        let rest = words[from..].join(" ");
+        self.sent.clear();
+        self.prev.clear();
+        Some(if rest.is_empty() { " ".into() } else { format!(" {rest} ") })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Feeds updates the way the service sends them and returns everything typed.
+    fn run(updates: &[&str], fin: &str) -> String {
+        let mut t = LiveTyper::default();
+        let mut out = String::new();
+        for u in updates {
+            if let Some(p) = t.next(u) {
+                out.push_str(&p);
+            }
+        }
+        out.push_str(&t.finish(fin).unwrap_or_default());
+        out
+    }
+
     #[test]
-    fn pieces_extend_and_hold_last_word() {
-        let mut sent = String::new();
-        assert_eq!(next_piece("hello there how are", &mut sent), None);
-        assert_eq!(next_piece("hello there how are you doing", &mut sent).as_deref(), Some("hello there how are you"));
-        assert_eq!(next_piece("hello there how are you doing today, friend", &mut sent).as_deref(), Some(" doing today,"));
-        assert_eq!(next_piece("hello there how are you doing today, friend", &mut sent), None);
-        assert_eq!(final_piece("hello there how are you doing today, friend.", &sent).as_deref(), Some(" friend."));
-        assert_eq!(final_piece("screenshot", ""), None);
+    fn types_settled_words_and_the_rest_at_the_end() {
+        let out = run(
+            &["hello there", "hello there how are", "hello there how are you", "hello there how are you doing today"],
+            "Hello there, how are you doing today?",
+        );
+        assert_eq!(out, "hello there how are you doing today? ");
+    }
+
+    #[test]
+    fn revised_words_never_leave_fragments() {
+        // The service first hears "with" and later changes it to "within" and adds words.
+        let out = run(
+            &["I connected with", "I connected with Claude", "I connected within Claude and", "I connected within Claude and it typed"],
+            "I connected with Claude and it typed.",
+        );
+        assert!(!out.contains("withth") && !out.contains("hin"), "{out}");
+        assert!(out.ends_with("it typed. "), "{out}");
+        assert_eq!(out.split_whitespace().count(), 7, "{out}");
+    }
+
+    #[test]
+    fn merged_word_does_not_repeat() {
+        // "say see" becomes "Saysy" after it was typed.
+        let out = run(
+            &["I am using say see", "I am using say see and it", "I am using Saysy and it works", "I am using Saysy and it works well"],
+            "I am using Saysy and it works well.",
+        );
+        assert_eq!(out.matches("and").count(), 1, "{out}");
+        assert!(out.ends_with("works well. "), "{out}");
+    }
+
+    #[test]
+    fn short_commands_are_not_typed_live() {
+        let mut t = LiveTyper::default();
+        assert_eq!(t.next("screenshot"), None);
+        assert_eq!(t.next("screenshot"), None);
+        assert_eq!(t.finish("Screenshot."), None);
     }
 }

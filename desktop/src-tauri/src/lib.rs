@@ -220,25 +220,25 @@ fn spawn_worker(app: AppHandle, rx: Receiver<Job>) {
                     Job::Live(rx) => {
                         let recording = app.state::<State>().recording.lock().unwrap().is_some();
                         let typing = s.type_into_fields && !recording;
-                        let mut sent = String::new();
+                        let mut typer = engines::claude::LiveTyper::default();
                         let r = engines::claude::stream(rx, &s.language, |partial| {
                             if typing {
-                                if let Some(piece) = engines::claude::next_piece(partial, &mut sent) {
+                                if let Some(piece) = typer.next(partial) {
                                     let _ = output::type_text(&piece);
                                 }
                             }
                         });
                         match r.text {
                             Ok(text) if text.trim().is_empty() => {}
-                            Ok(text) => match engines::claude::final_piece(&text, &sent) {
+                            Ok(text) => match typer.finish(&text) {
                                 Some(rest) => {
-                                    let _ = output::type_text(&format!("{} ", rest.trim_end()));
+                                    let _ = output::type_text(&rest);
                                 }
                                 None => handle_text(&app, &text, &s),
                             },
                             Err(e) => {
                                 // Nothing typed and the stream failed: let the batch path try (it falls back to Codex).
-                                if sent.is_empty() && r.audio.len() > audio::RATE as usize / 3 {
+                                if typer.is_empty() && r.audio.len() > audio::RATE as usize / 3 {
                                     let (engine, _) = engines::effective("codex", &s.local_model);
                                     match engines::transcribe(&engine, &r.audio, &s.language, &s.local_model) {
                                         Ok(text) if !text.trim().is_empty() => handle_text(&app, &text, &s),

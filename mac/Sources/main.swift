@@ -254,33 +254,60 @@ typealias TextHandler = (_ text: String, _ final: Bool) -> Void
 typealias ErrorHandler = (_ message: String) -> Void
 
 /// Live typing for engines that resend the whole phrase so far (Claude's stream, Apple's partial results).
-/// Every word but the last is settled (the last may still grow, or get its comma), so those go out right away.
-/// Nothing goes out before 5 words, so a short voice command ("screenshot") is never typed as text.
+/// The service may still revise what it heard, so a word goes out only once it is not the last word and
+/// has come back unchanged in two updates in a row. Everything works in whole words, never characters,
+/// so a revised word can never leave half a word behind. Nothing goes out before 3 words, so a short
+/// voice command ("screenshot") is never typed as text.
 final class StablePrefix {
-    private(set) var sent = ""
-    private var lastLive = Date.distantPast
+    private var sentWords: [String] = []
+    private var prev: [String] = []
 
-    /// The new settled words in `t`, or nil if there are none yet.
-    func partial(_ t: String, engine: String) -> String? {
-        guard Date().timeIntervalSince(lastLive) > 0.45 else { return nil }
-        let words = t.split(whereSeparator: { $0.isWhitespace })
-        guard words.count >= 5, let cut = t.lastIndex(where: { $0.isWhitespace }) else { return nil }
-        let stable = String(t[..<cut])
-        guard stable.count > sent.count else { return nil }
-        guard stable.hasPrefix(sent) else { log("\(engine): earlier words changed, keeping what was typed"); return nil }
-        let delta = String(stable.dropFirst(sent.count))
-        sent = stable
-        lastLive = Date()
-        return sent.count == delta.count ? delta.trimmingCharacters(in: .whitespaces) : delta
+    private static func norm(_ w: Substring) -> String { String(w.lowercased().filter { $0.isLetter || $0.isNumber }) }
+    private static func norm(_ w: String) -> String { norm(Substring(w)) }
+
+    /// Where the untyped words start in `words`: right after the last typed word, looked for near where it
+    /// should be. If the service merged or split a word since ("say see" became "Saysy"), the point whose
+    /// letters so far best match the letters already typed.
+    private func start(_ words: [Substring]) -> Int {
+        let n = sentWords.count
+        guard let last = sentWords.last.map(Self.norm) else { return 0 }
+        for j in [n - 1, max(n - 2, 0), n, max(n - 3, 0), n + 1] where j < words.count && Self.norm(words[j]) == last {
+            return j + 1
+        }
+        let typed = sentWords.reduce(0) { $0 + Self.norm($1).count }
+        var best = 0, bestGap = typed, len = 0
+        for (i, w) in words.enumerated() {
+            len += Self.norm(w).count
+            let gap = abs(len - typed)
+            if gap < bestGap { best = i + 1; bestGap = gap }
+        }
+        return best
     }
 
-    /// What is left of the finished phrase `t` plus a space, or nil if nothing was typed live.
+    /// The newly settled words in `t`, ready to type, or nil if there are none yet.
+    func partial(_ t: String, engine: String) -> String? {
+        let words = t.split(whereSeparator: { $0.isWhitespace })
+        let before = prev
+        prev = words.map(String.init)
+        guard words.count >= 3 else { return nil }
+        var settled = 0
+        while settled + 1 < words.count, settled < before.count, before[settled] == String(words[settled]) { settled += 1 }
+        let from = start(words)
+        guard settled > from else { return nil }
+        let new = words[from..<settled].map(String.init)
+        let piece = (sentWords.isEmpty ? "" : " ") + new.joined(separator: " ")
+        sentWords += new
+        return piece
+    }
+
+    /// What is left of the finished phrase `t`, ending with a space, or nil if nothing was typed live.
     func final(_ t: String) -> String? {
-        defer { sent = ""; lastLive = .distantPast }
-        guard !sent.isEmpty else { return nil }
-        var rest = t.hasPrefix(sent) ? String(t.dropFirst(sent.count)) : String(t.dropFirst(min(sent.count, t.count)))
-        while rest.last?.isWhitespace == true { rest.removeLast() }
-        return rest + " "
+        defer { sentWords = []; prev = [] }
+        guard !sentWords.isEmpty else { return nil }
+        let words = t.split(whereSeparator: { $0.isWhitespace })
+        let from = min(start(words), words.count)
+        let rest = words[from...].joined(separator: " ")
+        return rest.isEmpty ? " " : " " + rest + " "
     }
 }
 
@@ -3698,15 +3725,28 @@ if CommandLine.arguments.contains("--selftest-live") {
     func step(_ name: String, _ pass: Bool, _ got: String = "") { ok = ok && pass; print((pass ? "PASS " : "FAIL ") + name + (got.isEmpty ? "" : ": " + got)) }
     let p = StablePrefix()
     step("short command is held back", p.partial("Screenshot", engine: "test") == nil)
+    _ = p.partial("this is a live", engine: "test")
     let a = p.partial("this is a live typing test", engine: "test") ?? "nil"
-    step("settled words go out, last word held", a == "this is a live typing", a)
-    step("nothing new within 0.45 s", p.partial("this is a live typing test of", engine: "test") == nil)
-    Thread.sleep(forTimeInterval: 0.5)
+    step("settled words go out, last word held", a == "this is a live", a)
     let b = p.partial("this is a live typing test of Apple", engine: "test") ?? "nil"
-    step("next words follow with a space", b == " test of", b)
+    step("words only go out once two updates agree", b == " typing test", b)
     let f = p.final("this is a live typing test of Apple speech.") ?? "nil"
-    step("the rest comes at the end", f == " Apple speech. ", f)
+    step("the rest comes at the end", f == " of Apple speech. ", f)
     step("next phrase starts fresh", p.final("hello") == nil)
+    // A word the service revises after it was typed never leaves half a word ("withth") behind.
+    _ = p.partial("I connected with", engine: "test")
+    var out = p.partial("I connected with Claude", engine: "test") ?? ""
+    out += p.partial("I connected within Claude and", engine: "test") ?? ""
+    out += p.partial("I connected within Claude and it typed", engine: "test") ?? ""
+    out += p.final("I connected with Claude and it typed.") ?? ""
+    step("revised word leaves no fragments", !out.contains("withth") && out.split(separator: " ").count == 7 && out.hasSuffix("it typed. "), out)
+    // "say see" merged into "Saysy" after it was typed: nothing doubled or lost.
+    _ = p.partial("I am using say see", engine: "test")
+    var m = p.partial("I am using say see and it", engine: "test") ?? ""
+    m += p.partial("I am using Saysy and it works", engine: "test") ?? ""
+    m += p.partial("I am using Saysy and it works well", engine: "test") ?? ""
+    m += p.final("I am using Saysy and it works well.") ?? ""
+    step("merged word: nothing doubled or lost", m.components(separatedBy: " and ").count == 2 && m.hasSuffix("works well. "), m)
     var order: [Int] = []
     let done = DispatchSemaphore(value: 0)
     let t0 = InOrder.ticket(), t1 = InOrder.ticket(), t2 = InOrder.ticket()
