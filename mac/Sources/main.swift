@@ -257,10 +257,11 @@ typealias ErrorHandler = (_ message: String) -> Void
 /// The service may still revise what it heard, so a word goes out only once it is not the last word and
 /// has come back unchanged in two updates in a row. Everything works in whole words, never characters,
 /// so a revised word can never leave half a word behind. Words go out as you speak. Only while the phrase
-/// so far could still be a voice command ("take a screenshot") are they held, so Saysy can decide at the
-/// end whether it was a command or text for the box you are in.
+/// so far could still be a voice command are they held, so Saysy can decide at the end: in a text box
+/// only "new line" is held (it presses Return when said on its own), with no text box every command is.
 final class StablePrefix {
-    var holdForCommands = true
+    /// Whether a text box had focus when the phrase started; nil until Saysy knows, or if it can't tell.
+    var fieldFocused: Bool?
     private var sentWords: [String] = []
     private var prev: [String] = []
 
@@ -291,7 +292,11 @@ final class StablePrefix {
         let words = t.split(whereSeparator: { $0.isWhitespace })
         let before = prev
         prev = words.map(String.init)
-        guard !(holdForCommands && sentWords.isEmpty && AppDelegate.couldBeCommand(words.joined(separator: " "))) else { return nil }
+        if sentWords.isEmpty {
+            let said = words.joined(separator: " ")
+            let hold = fieldFocused == true ? AppDelegate.couldBeNewline(said) : AppDelegate.couldBeCommand(said)
+            if hold { return nil }
+        }
         var settled = 0
         while settled + 1 < words.count, settled < before.count, before[settled] == String(words[settled]) { settled += 1 }
         let from = start(words)
@@ -351,6 +356,7 @@ final class ClaudeSession: NSObject, SpeechSession, URLSessionWebSocketDelegate 
     /// Called with words that are settled while you are still talking. The final call carries the rest plus a space.
     var onLive: ((_ text: String, _ final: Bool) -> Void)?
     private let typer = StablePrefix()
+    var fieldFocused: Bool? { get { typer.fieldFocused } set { typer.fieldFocused = newValue } }
 
     init(token: String, lang: Lang, onText: @escaping TextHandler, onError: @escaping ErrorHandler) {
         self.onText = onText
@@ -577,6 +583,7 @@ final class AppleSession: SpeechSession {
     /// Like Claude: settled words are typed while you talk. Set before any audio arrives.
     var onLive: ((_ text: String, _ final: Bool) -> Void)?
     private let typer = StablePrefix()
+    var fieldFocused: Bool? { get { typer.fieldFocused } set { typer.fieldFocused = newValue } }
 
     init?(lang: Lang, onText: @escaping TextHandler, onError: @escaping ErrorHandler) {
         guard let rec = SFSpeechRecognizer(locale: Locale(identifier: lang.appleLocale)), rec.isAvailable else {
@@ -3081,6 +3088,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if let c = s as? ClaudeSession { c.onLive = onLive; sessionLive = true }
             if let a = s as? AppleSession { a.onLive = onLive; sessionLive = true }
         }
+        // Live phrases hold command words until Saysy knows whether a text box has focus. Ask the app you
+        // are talking into (the one Saysy types into anyway), off the audio queue.
+        if sessionLive {
+            DispatchQueue.main.async { [weak self] in
+                self?.textFieldFocused { field in
+                    (s as? ClaudeSession)?.fieldFocused = field
+                    (s as? AppleSession)?.fieldFocused = field
+                }
+            }
+        }
         session = s
         sessionEngine = engine
         sessionStart = Date(); lastVoice = Date(); voicedChunks = loudRun
@@ -3153,27 +3170,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         "record screen", "record the screen", "record my screen", "start recording the screen", "स्क्रीन रिकॉर्ड", "स्क्रीन रिकॉर्डिंग"]
     static let stopCommands: Set<String> = ["stop", "stop recording", "stop screen recording", "stop the recording",
         "stop screen record", "stop the screen recording", "स्टॉप", "रिकॉर्डिंग बंद करो"]
-    static let newlineCommands: Set<String> = ["new line", "newline", "press enter", "न्यू लाइन"]
+    static let newlineCommands: Set<String> = ["new line", "newline", "next line", "press enter", "न्यू लाइन"]
     static let pauseCommands: Set<String> = ["stop listening", "stop dictation", "saysy stop", "saysy off"]
 
     static var allCommands: [String] { Array(shotCommands) + Array(recordCommands) + Array(stopCommands) + Array(newlineCommands) + Array(pauseCommands) }
 
     /// True while the words so far are a voice command, or its first words ("take a" of "take a screenshot").
-    static func couldBeCommand(_ text: String) -> Bool {
+    static func couldBeCommand(_ text: String) -> Bool { isStart(of: allCommands, text) }
+    /// The same for "new line" alone, the one command that also works in a text box.
+    static func couldBeNewline(_ text: String) -> Bool { isStart(of: Array(newlineCommands), text) }
+    private static func isStart(of commands: [String], _ text: String) -> Bool {
         let n = normalize(text)
         guard !n.isEmpty else { return true }
-        return allCommands.contains { $0 == n || $0.hasPrefix(n + " ") }
+        return commands.contains { $0 == n || $0.hasPrefix(n + " ") }
     }
 
     enum Command { case screenshot, record, stopRecording, newline, pause }
 
-    /// Vikram's rule: with a text box focused, everything you say is typed, commands included. Without one,
-    /// a phrase that is exactly a command runs it. Stopping a screen recording always works.
+    /// Vikram's rule: with a text box focused, everything you say is typed, commands included, except
+    /// "new line" said on its own between pauses, which presses Return ("put this on a new line" is typed).
+    /// Without a text box, a phrase that is exactly a command runs it. Stopping a recording always works.
     /// `field` is nil when Saysy can't tell (the app doesn't allow it); that counts as no text box.
     static func command(for text: String, field: Bool?, recording: Bool) -> Command? {
         let n = normalize(text)
         if recording && stopCommands.contains(n) { return .stopRecording }
-        if field == true { return nil }
+        if field == true { return newlineCommands.contains(n) ? .newline : nil }
         if shotCommands.contains(n) { return .screenshot }
         if recordCommands.contains(n) { return .record }
         if pauseCommands.contains(n) { return .pause }
@@ -3814,6 +3835,24 @@ if CommandLine.arguments.contains("--selftest-live") {
     step("app won't say: command runs", AppDelegate.command(for: "screen record", field: nil, recording: false) == .record)
     step("sentence with command words is text", AppDelegate.command(for: "take a screenshot of this page", field: false, recording: false) == nil)
     step("stop always ends a recording", AppDelegate.command(for: "Stop.", field: true, recording: true) == .stopRecording)
+    // In a text box only "new line" is held; it presses Return when said on its own.
+    let tb = StablePrefix(); tb.fieldFocused = true
+    _ = tb.partial("take a", engine: "test")
+    let shot = tb.partial("take a screenshot", engine: "test") ?? "nil"
+    step("text box: command words are typed with no hold", shot == "take a", shot)
+    _ = tb.final("take a screenshot of this")
+    let nl = StablePrefix(); nl.fieldFocused = true
+    _ = nl.partial("new", engine: "test")
+    step("text box: lone new line is held", nl.partial("new line", engine: "test") == nil)
+    step("text box: lone new line types nothing live", nl.final("New line.") == nil)
+    step("text box: lone new line presses Return", AppDelegate.command(for: "New line.", field: true, recording: false) == .newline)
+    step("text box: next line presses Return", AppDelegate.command(for: "next line", field: true, recording: false) == .newline)
+    let put = StablePrefix(); put.fieldFocused = true
+    _ = put.partial("put this on", engine: "test")
+    let putOut = put.partial("put this on a", engine: "test") ?? "nil"
+    step("text box: new line inside a sentence is typed", putOut == "put this on" && AppDelegate.command(for: "Put this on a new line.", field: true, recording: false) == nil, putOut)
+    step("text box: screen record is typed", AppDelegate.command(for: "Screen record.", field: true, recording: false) == nil)
+    step("no text box: new line still runs", AppDelegate.command(for: "New line.", field: false, recording: false) == .newline)
     var order: [Int] = []
     let done = DispatchSemaphore(value: 0)
     let t0 = InOrder.ticket(), t1 = InOrder.ticket(), t2 = InOrder.ticket()

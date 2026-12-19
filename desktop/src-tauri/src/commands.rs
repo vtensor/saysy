@@ -1,6 +1,6 @@
 //! Voice commands. A command runs only when it is the whole utterance (said on its own, then a pause).
 //! Inside a longer sentence the same words are typed as text. With a text field focused, everything is
-//! typed (even "screenshot" and "new line"); only "stop" during a screen recording still acts.
+//! typed (even "screenshot"); only "new line" said on its own and "stop" during a screen recording still act.
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Action {
@@ -44,10 +44,9 @@ pub fn could_be_command(text: &str, field_focused: bool) -> bool {
     if n.is_empty() {
         return true;
     }
-    if field_focused {
-        return false;
-    }
-    [SCREENSHOT, START_REC, STOP_REC, NEW_LINE, STOP_LISTENING]
+    let lists: &[&[&str]] =
+        if field_focused { &[NEW_LINE] } else { &[SCREENSHOT, START_REC, STOP_REC, NEW_LINE, STOP_LISTENING] };
+    lists
         .iter()
         .flat_map(|l| l.iter())
         .map(|c| normalize(c))
@@ -66,7 +65,8 @@ pub fn parse(text: &str, recording: bool, field_focused: bool) -> Action {
         return Action::StopRecording;
     }
     if field_focused {
-        return Action::Type(text.trim().to_string());
+        // In a text field only a lone "new line" (a pause before and after) presses Enter.
+        return if is(NEW_LINE) { Action::NewLine } else { Action::Type(text.trim().to_string()) };
     }
     if is(STOP_LISTENING) {
         return Action::StopListening;
@@ -118,7 +118,10 @@ mod tests {
         assert_eq!(parse("Screenshot.", false, true), Action::Type("Screenshot.".into()));
         assert_eq!(parse("Take a screenshot", false, true), Action::Type("Take a screenshot".into()));
         assert_eq!(parse("Screen record.", false, true), Action::Type("Screen record.".into()));
-        assert_eq!(parse("New line.", false, true), Action::Type("New line.".into()));
+        assert_eq!(parse("New line.", false, true), Action::NewLine);
+        assert_eq!(parse("Put this on a new line.", false, true), Action::Type("Put this on a new line.".into()));
+        assert!(could_be_command("new", true));
+        assert!(!could_be_command("new idea", true));
         assert_eq!(parse("Stop listening.", false, true), Action::Type("Stop listening.".into()));
         assert_eq!(parse("Stop.", true, true), Action::StopRecording);
         assert!(!could_be_command("take a", true));

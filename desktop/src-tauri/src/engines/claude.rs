@@ -396,4 +396,21 @@ mod tests {
         assert_eq!(t.next("screenshot"), None);
         assert_eq!(t.finish("Screenshot."), None);
     }
+
+    #[test]
+    fn focused_field_holds_only_a_lone_new_line() {
+        // A lone "new line" is never typed, so the phrase goes to the command check and presses Enter.
+        let mut t = LiveTyper { field_focused: true, ..Default::default() };
+        assert_eq!(t.next("new line"), None);
+        assert_eq!(t.next("new line"), None);
+        assert_eq!(t.finish("New line."), None);
+        // "take a screenshot of this" types as fast as any sentence: no hold in a text field.
+        let mut t = LiveTyper { field_focused: true, ..Default::default() };
+        assert_eq!(t.next("take a"), None);
+        assert_eq!(t.next("take a screenshot"), Some("take a".into()));
+        // "new" waits one update only until the next word shows it isn't "new line".
+        let mut t = LiveTyper { field_focused: true, ..Default::default() };
+        assert_eq!(t.next("new idea"), None);
+        assert_eq!(t.next("new idea is"), Some("new idea".into()));
+    }
 }
