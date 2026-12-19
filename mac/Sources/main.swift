@@ -256,9 +256,11 @@ typealias ErrorHandler = (_ message: String) -> Void
 /// Live typing for engines that resend the whole phrase so far (Claude's stream, Apple's partial results).
 /// The service may still revise what it heard, so a word goes out only once it is not the last word and
 /// has come back unchanged in two updates in a row. Everything works in whole words, never characters,
-/// so a revised word can never leave half a word behind. Nothing goes out before 3 words, so a short
-/// voice command ("screenshot") is never typed as text.
+/// so a revised word can never leave half a word behind. Words go out as you speak. Only while the phrase
+/// so far could still be a voice command ("take a screenshot") are they held, so Saysy can decide at the
+/// end whether it was a command or text for the box you are in.
 final class StablePrefix {
+    var holdForCommands = true
     private var sentWords: [String] = []
     private var prev: [String] = []
 
@@ -289,7 +291,7 @@ final class StablePrefix {
         let words = t.split(whereSeparator: { $0.isWhitespace })
         let before = prev
         prev = words.map(String.init)
-        guard words.count >= 3 else { return nil }
+        guard !(holdForCommands && sentWords.isEmpty && AppDelegate.couldBeCommand(words.joined(separator: " "))) else { return nil }
         var settled = 0
         while settled + 1 < words.count, settled < before.count, before[settled] == String(words[settled]) { settled += 1 }
         let from = start(words)
@@ -1206,6 +1208,53 @@ enum Paster {
         return r
     }
 
+    enum TextBox { case none, native, web }
+    static let textRoles: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"]
+
+    /// Whether `el` takes text: a text role, an editable area, or something with a text cursor.
+    /// In a web page, only a real text box or an editable area counts, never a link or button.
+    static func textBox(_ el: AXUIElement, role r: String) -> TextBox {
+        func attr(_ e: AXUIElement, _ a: String) -> CFTypeRef? {
+            var v: CFTypeRef?
+            return AXUIElementCopyAttributeValue(e, a as CFString, &v) == .success ? v : nil
+        }
+        func parent(_ e: AXUIElement) -> AXUIElement? {
+            guard let p = attr(e, kAXParentAttribute), CFGetTypeID(p) == AXUIElementGetTypeID() else { return nil }
+            return (p as! AXUIElement)
+        }
+        let editable = attr(el, "AXEditableAncestor") != nil
+        let rangeOK = attr(el, kAXSelectedTextRangeAttribute) != nil
+        guard textRoles.contains(r) || editable || rangeOK else { return .none }
+        var inWeb = false, cur: AXUIElement? = el
+        for _ in 0..<40 {
+            guard let c = cur else { break }
+            if (attr(c, kAXRoleAttribute) as? String) == "AXWebArea" { inWeb = true; break }
+            cur = parent(c)
+        }
+        guard inWeb else { return .native }
+        // Rich editors often put the cursor in a plain group inside the text box, so look a few levels up.
+        if textRoles.contains(r) || editable { return .web }
+        cur = el
+        for _ in 0..<6 {
+            guard let c = cur else { break }
+            if textRoles.contains(attr(c, kAXRoleAttribute) as? String ?? "") || attr(c, "AXEditableAncestor") != nil { return .web }
+            cur = parent(c)
+        }
+        return .none
+    }
+
+    /// Whether a text box has focus in app `pid`. nil when the app doesn't let Saysy look.
+    static func fieldFocused(pid: pid_t) -> Bool? {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.5)
+        let (found, e) = focusedElement(app, pid: pid)
+        guard let el = found else { return e == .apiDisabled ? nil : false }
+        AXUIElementSetMessagingTimeout(el, 0.5)
+        var role: CFTypeRef?
+        AXUIElementCopyAttributeValue(el, kAXRoleAttribute as CFString, &role)
+        return textBox(el, role: role as? String ?? "?") != .none
+    }
+
     static func insert(_ text: String, pid: pid_t) -> Bool {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.5)
@@ -1229,56 +1278,16 @@ enum Paster {
         }
 
         // Is this something that takes text? Never type into a slider, button or page background.
-        let textRoles: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"]
-        var editable: CFTypeRef?
-        AXUIElementCopyAttributeValue(el, "AXEditableAncestor" as CFString, &editable)
-        var hasRange: CFTypeRef?
-        let rangeOK = AXUIElementCopyAttributeValue(el, kAXSelectedTextRangeAttribute as CFString, &hasRange) == .success
-        guard textRoles.contains(r) || editable != nil || rangeOK else {
+        let kind = textBox(el, role: r)
+        func inWebPage() -> Bool { kind == .web }
+        guard kind != .none else {
             lastNoTextBox = true
             log("insert: focus is on a \(r), not a text box")
             return false
         }
-
-        func inWebPage() -> Bool {
-            var cur: AXUIElement? = el
-            for _ in 0..<40 {
-                guard let c = cur else { return false }
-                var rr: CFTypeRef?
-                AXUIElementCopyAttributeValue(c, kAXRoleAttribute as CFString, &rr)
-                if (rr as? String) == "AXWebArea" { return true }
-                var p: CFTypeRef?
-                guard AXUIElementCopyAttributeValue(c, kAXParentAttribute as CFString, &p) == .success, let pv = p,
-                      CFGetTypeID(pv) == AXUIElementGetTypeID() else { return false }
-                cur = (pv as! AXUIElement)
-            }
-            return false
-        }
-        // Web text boxes (Slack, Chrome, Claude, Discord): only the app's own Paste puts text at the real
-        // cursor and leaves the cursor after it. Setting the value there jumps the cursor back to the start.
-        if inWebPage() {
-            // In a page, only a real text box or an editable area counts, never a link or button.
-            // Rich editors often put the cursor in a plain group inside the text box, so look a few levels up.
-            func nearTextBox() -> Bool {
-                var cur: AXUIElement? = el
-                for _ in 0..<6 {
-                    guard let c = cur else { return false }
-                    var rr: CFTypeRef?, ed: CFTypeRef?
-                    AXUIElementCopyAttributeValue(c, kAXRoleAttribute as CFString, &rr)
-                    AXUIElementCopyAttributeValue(c, "AXEditableAncestor" as CFString, &ed)
-                    if textRoles.contains(rr as? String ?? "") || ed != nil { return true }
-                    var p: CFTypeRef?
-                    guard AXUIElementCopyAttributeValue(c, kAXParentAttribute as CFString, &p) == .success, let pv = p,
-                          CFGetTypeID(pv) == AXUIElementGetTypeID() else { return false }
-                    cur = (pv as! AXUIElement)
-                }
-                return false
-            }
-            guard textRoles.contains(r) || editable != nil || nearTextBox() else {
-                lastNoTextBox = true
-                log("insert: focus is on a \(r) in a web page, not a text box")
-                return false
-            }
+        // Web text boxes (Slack, Chrome, Claude, Discord): only keystrokes put text at the real cursor and
+        // leave the cursor after it. Setting the value there jumps the cursor back to the start.
+        if kind == .web {
             log("insert: \(r) in a web page, keystrokes to the app")
             return keystrokes(text, pid: pid, el: el)
         }
@@ -1305,6 +1314,8 @@ enum Paster {
         // 2. Plain text fields: splice the text into the value at the cursor.
         var valueSettable: DarwinBoolean = false
         AXUIElementIsAttributeSettable(el, kAXValueAttribute as CFString, &valueSettable)
+        var hasRange: CFTypeRef?
+        AXUIElementCopyAttributeValue(el, kAXSelectedTextRangeAttribute as CFString, &hasRange)
         var val: CFTypeRef?
         // Not in web-based apps: there the value is rich text, and replacing it could lose formatting.
         if valueSettable.boolValue, !woken.contains(pid), !inWebPage(), r == "AXTextField" || r == "AXTextArea" || r == "AXComboBox" || r == "AXSearchField",
@@ -3134,8 +3145,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: Text handling (main)
 
-    /// Voice commands work only when they are the whole utterance: said on their own, then a pause.
-    /// The same words inside a longer sentence are typed as text, so dictating never triggers them.
+    /// Voice commands run only when no text box is focused and the whole phrase is the command, said on
+    /// its own. In a text box everything is typed, commands included (see `command(for:field:recording:)`).
     static let shotCommands: Set<String> = ["screenshot", "screen shot", "take screenshot", "take a screenshot",
         "take screen shot", "take a screen shot", "स्क्रीनशॉट", "स्क्रीन शॉट", "स्क्रीनशॉट लो", "स्क्रीनशॉट लीजिए"]
     static let recordCommands: Set<String> = ["screen record", "screen recording", "start screen recording", "start screen record",
@@ -3144,6 +3155,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         "stop screen record", "stop the screen recording", "स्टॉप", "रिकॉर्डिंग बंद करो"]
     static let newlineCommands: Set<String> = ["new line", "newline", "press enter", "न्यू लाइन"]
     static let pauseCommands: Set<String> = ["stop listening", "stop dictation", "saysy stop", "saysy off"]
+
+    static var allCommands: [String] { Array(shotCommands) + Array(recordCommands) + Array(stopCommands) + Array(newlineCommands) + Array(pauseCommands) }
+
+    /// True while the words so far are a voice command, or its first words ("take a" of "take a screenshot").
+    static func couldBeCommand(_ text: String) -> Bool {
+        let n = normalize(text)
+        guard !n.isEmpty else { return true }
+        return allCommands.contains { $0 == n || $0.hasPrefix(n + " ") }
+    }
+
+    enum Command { case screenshot, record, stopRecording, newline, pause }
+
+    /// Vikram's rule: with a text box focused, everything you say is typed, commands included. Without one,
+    /// a phrase that is exactly a command runs it. Stopping a screen recording always works.
+    /// `field` is nil when Saysy can't tell (the app doesn't allow it); that counts as no text box.
+    static func command(for text: String, field: Bool?, recording: Bool) -> Command? {
+        let n = normalize(text)
+        if recording && stopCommands.contains(n) { return .stopRecording }
+        if field == true { return nil }
+        if shotCommands.contains(n) { return .screenshot }
+        if recordCommands.contains(n) { return .record }
+        if pauseCommands.contains(n) { return .pause }
+        if newlineCommands.contains(n) { return .newline }
+        return nil
+    }
 
     static func normalize(_ text: String) -> String {
         text.lowercased()
@@ -3169,19 +3205,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !final { return }   // your words are never shown in a popup
         pill.setMode(.idle)
         log("final: \(text.count) chars")
-        let n = Self.normalize(text)
-        if Self.shotCommands.contains(n) { log("command: screenshot"); takeScreenshot(); return }
-        if Self.recordCommands.contains(n) { log("command: record"); startRecording(); return }
-        if recorder.isRecording && Self.stopCommands.contains(n) { log("command: stop recording"); stopRecording(); return }
-        if Self.pauseCommands.contains(n) { log("command: stop listening"); setEnabled(false); return }
-        if Self.newlineCommands.contains(n) {
-            if canType, let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier, Paster.insert("\n", pid: pid) { return }
-            if canType && CGPreflightPostEventAccess() { Paster.typeQ.async { Paster.key(CGKeyCode(kVK_Return)) } }
-            else if Settings.copyMode { copy("\n", newline: true) }
-            else { deliver("\n", final: true) }
-            return
+        let recording = recorder.isRecording
+        // Only a phrase that could be a command needs to know about the text box, so other apps are asked
+        // nothing for ordinary dictation.
+        guard Self.command(for: text, field: false, recording: recording) != nil else { deliver(text + " ", final: true); return }
+        textFieldFocused { [weak self] field in
+            guard let self else { return }
+            switch Self.command(for: text, field: field, recording: recording) {
+            case .screenshot?: log("command: screenshot"); self.takeScreenshot()
+            case .record?: log("command: record"); self.startRecording()
+            case .stopRecording?: log("command: stop recording"); self.stopRecording()
+            case .pause?: log("command: stop listening"); self.setEnabled(false)
+            case .newline?: log("command: new line"); self.deliver("\n", final: true)
+            case nil: self.deliver(text + " ", final: true)
+            }
         }
-        deliver(text + " ", final: true)
+    }
+
+    private let focusQ = DispatchQueue(label: "saysy.focus")
+    /// Whether the app you are talking into has a text box focused (nil: it doesn't let Saysy look).
+    /// Asks only that app, and not one that refused Saysy in the last 15 seconds.
+    private func textFieldFocused(_ done: @escaping (Bool?) -> Void) {
+        let front = NSWorkspace.shared.frontmostApplication
+        if front?.processIdentifier == getpid() { done(NSApp.keyWindow?.firstResponder is NSTextView); return }
+        guard canType, let pid = front?.processIdentifier,
+              Date().timeIntervalSince(axRefused[front?.bundleIdentifier ?? "?"] ?? .distantPast) > 15 else { done(nil); return }
+        focusQ.async { let r = Paster.fieldFocused(pid: pid); DispatchQueue.main.async { done(r) } }
     }
 
     // Text held for an app Saysy isn't allowed in yet. Typed if access comes within 15 seconds.
@@ -3747,6 +3796,24 @@ if CommandLine.arguments.contains("--selftest-live") {
     m += p.partial("I am using Saysy and it works well", engine: "test") ?? ""
     m += p.final("I am using Saysy and it works well.") ?? ""
     step("merged word: nothing doubled or lost", m.components(separatedBy: " and ").count == 2 && m.hasSuffix("works well. "), m)
+    // Words go out as you speak, with no wait for 3 words.
+    let q = StablePrefix()
+    _ = q.partial("I connected", engine: "test")
+    let early = q.partial("I connected with", engine: "test") ?? "nil"
+    step("no wait for 3 words", early == "I connected", early)
+    // A phrase that could be a command is held until it can't be one any more.
+    let c = StablePrefix()
+    _ = c.partial("take a", engine: "test")
+    step("command start is held", c.partial("take a screenshot", engine: "test") == nil)
+    step("held command goes to the command check at the end", c.final("Take a screenshot.") == nil)
+    _ = c.partial("take a screenshot", engine: "test")
+    let longer = c.partial("take a screenshot of this", engine: "test") ?? "nil"
+    step("words that are not a command are typed", longer == "take a screenshot", longer)
+    step("text box focused: command is typed as text", AppDelegate.command(for: "Take a screenshot.", field: true, recording: false) == nil)
+    step("no text box: command runs", AppDelegate.command(for: "Take a screenshot.", field: false, recording: false) == .screenshot)
+    step("app won't say: command runs", AppDelegate.command(for: "screen record", field: nil, recording: false) == .record)
+    step("sentence with command words is text", AppDelegate.command(for: "take a screenshot of this page", field: false, recording: false) == nil)
+    step("stop always ends a recording", AppDelegate.command(for: "Stop.", field: true, recording: true) == .stopRecording)
     var order: [Int] = []
     let done = DispatchSemaphore(value: 0)
     let t0 = InOrder.ticket(), t1 = InOrder.ticket(), t2 = InOrder.ticket()
