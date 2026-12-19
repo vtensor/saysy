@@ -1,5 +1,5 @@
 {
-  "name": "saysy",
+  "name": "@vtensor/saysy",
   "version": "0.1.1",
   "description": "Voice typing for any app. Works with your Claude Code or Codex subscription, or free offline models.",
   "bin": { "saysy": "bin/saysy.js" },
@@ -10,5 +10,6 @@
   "homepage": "https://github.com/vtensor/saysy",
   "repository": { "type": "git", "url": "git+https://github.com/vtensor/saysy.git" },
   "bugs": "https://github.com/vtensor/saysy/issues",
-  "license": "MIT"
+  "license": "MIT",
+  "publishConfig": { "access": "public" }
 }

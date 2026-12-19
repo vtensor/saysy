@@ -28,7 +28,7 @@ curl -fsSL https://vtensor.github.io/saysy/install | bash
 irm https://vtensor.github.io/saysy/install.ps1 | iex
 
 # Package managers
-npm install -g saysy && saysy       # macOS, Windows and Linux (Node 18+)
+npm install -g @vtensor/saysy && saysy   # macOS, Windows and Linux (Node 18+)
 brew tap vtensor/saysy && brew trust vtensor/saysy && brew install --cask saysy   # macOS
 ```
 
@@ -47,8 +47,8 @@ curl -fsSL https://vtensor.github.io/saysy/uninstall | bash
 irm https://vtensor.github.io/saysy/uninstall.ps1 | iex
 
 # Package managers
-saysy uninstall && npm uninstall -g saysy    # installed with npm
-brew uninstall --zap --cask saysy            # installed with Homebrew
+saysy uninstall && npm uninstall -g @vtensor/saysy   # installed with npm
+brew uninstall --zap --cask saysy                    # installed with Homebrew
 ```
 
 Each one removes the app, its settings, local models and login item. Your screen recordings are kept.

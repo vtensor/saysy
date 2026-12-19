@@ -3,7 +3,7 @@
 Voice typing for macOS, Windows and Linux. Talk, and your words appear in any app. Works with your Claude Code or Codex subscription, or free offline models.
 
 ```bash
-npm install -g saysy
+npm install -g @vtensor/saysy
 saysy
 ```
 

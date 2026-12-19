@@ -48,7 +48,7 @@ const cmd = process.argv[2];
 if (cmd === "install" || cmd === "update") process.exit(install());
 if (cmd === "uninstall") {
   const code = script("uninstall");
-  if (!code) console.log("To remove this command too: npm uninstall -g saysy");
+  if (!code) console.log("To remove this command too: npm uninstall -g @vtensor/saysy");
   process.exit(code);
 }
 if (cmd === "-h" || cmd === "--help" || cmd === "help") {
